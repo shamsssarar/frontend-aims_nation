@@ -1,8 +1,8 @@
 "use client";
 
-import { useRef, useState, useEffect } from "react";
+import { useCallback, useRef, useState, useEffect } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Card,
@@ -18,7 +18,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -47,195 +46,335 @@ import {
   Loader2,
   X,
   Trash2,
+  RefreshCw,
+  ShieldAlert,
+  AlertCircle,
+  ClipboardCheck,
 } from "lucide-react";
-import { materialService } from "@/services/material.services";
+import {
+  materialService,
+  validateMaterialFile,
+} from "@/services/material.services";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { courseService } from "@/services/courses.services";
-import { weeklyReportService } from "@/services/weekyReports.services";
+import {
+  weeklyReportService,
+  WeeklyReport,
+} from "@/services/weekyReports.services";
+import { ApiError, getApiErrorMessage } from "@/lib/axios/httpClient";
+import { Course } from "@/types/course.types";
+import { CourseMaterial } from "@/types/material.types";
 
-// --- DUMMY DATA (We will replace this with real API calls next!) ---
-const DUMMY_COURSE = {
-  title: "Beginner Robotics with Arduino",
-  roomNumber: "Room 1",
-  schedule: "Saturday 10:00 AM - 12:00 PM",
-};
-
-const DUMMY_MATERIALS = [
-  {
-    id: "1",
-    title: "Week 1: Arduino Setup Guide.pdf",
-    date: "Oct 24, 2026",
-    size: "2.4 MB",
-  },
-  {
-    id: "2",
-    title: "Week 2: LED Blinking Worksheet.pdf",
-    date: "Oct 31, 2026",
-    size: "1.1 MB",
-  },
-];
-
-const DUMMY_STUDENTS = [
-  { id: "stu_1", name: "Bruce Wayne", status: "Active", lastReport: "Oct 24" },
-  {
-    id: "stu_2",
-    name: "Peter Parker",
-    status: "Active",
-    lastReport: "Pending",
-  },
-  { id: "stu_3", name: "Clark Kent", status: "Active", lastReport: "Oct 24" },
-];
+const SIGNED_URL_REFRESH_THRESHOLD_MS = 14 * 60 * 1000;
 
 export default function ClassControlCenter() {
   const params = useParams();
-  const courseId = params.courseId;
-  const router = useRouter(); // We will use this to fetch real data later
+  const courseId = params.courseId as string;
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [courseData, setCourseData] = useState<Course | null>(null);
+  const [accessError, setAccessError] = useState<{
+    status: number;
+    message: string;
+  } | null>(null);
+
+  // Materials state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileTitle, setFileTitle] = useState("");
   const [isUploading, setIsUploading] = useState(false);
-  const [materials, setMaterials] = useState<any[]>([]);
+  const [uploadFeedback, setUploadFeedback] = useState<{
+    type: "error" | "success";
+    text: string;
+  } | null>(null);
+  const [materials, setMaterials] = useState<CourseMaterial[]>([]);
+  const [materialsFetchedAt, setMaterialsFetchedAt] = useState<number>(0);
   const [isLoadingMaterials, setIsLoadingMaterials] = useState(true);
+  const [isRefreshingLinks, setIsRefreshingLinks] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // Roster & Reports state
   const [roster, setRoster] = useState<any[]>([]);
   const [isLoadingRoster, setIsLoadingRoster] = useState(true);
+  const [courseReports, setCourseReports] = useState<WeeklyReport[]>([]);
+  const [isLoadingReports, setIsLoadingReports] = useState(true);
+
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [reportForm, setReportForm] = useState({
     behaviorStatus: "NORMAL",
     daysPresent: "1",
     daysAbsent: "0",
+    examScore: "",
     teacherComments: "",
   });
 
-  const [courseData, setCourseData] = useState<any>(null);
+  const fetchMaterials = useCallback(
+    async (silent = false) => {
+      if (!courseId) return null;
+      if (silent) {
+        setIsRefreshingLinks(true);
+      } else {
+        setIsLoadingMaterials(true);
+      }
+      try {
+        const res = await materialService.getCourseMaterials(courseId);
+        const list = Array.isArray(res) ? res : [];
+        setMaterials(list);
+        setMaterialsFetchedAt(Date.now());
+        return list;
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          setAccessError({
+            status: error.status,
+            message: error.message,
+          });
+        }
+        return null;
+      } finally {
+        setIsLoadingMaterials(false);
+        setIsRefreshingLinks(false);
+      }
+    },
+    [courseId],
+  );
 
-  const fetchMaterials = async () => {
-    setIsLoadingMaterials(true);
-    try {
-      const res = await materialService.getCourseMaterials(courseId as string);
-      setMaterials(res || []);
-    } catch (error) {
-      console.error("Failed to fetch materials:", error);
-    } finally {
-      setIsLoadingMaterials(false);
-    }
-  };
-
-  const fetchRoster = async () => {
+  const fetchRoster = useCallback(async () => {
+    if (!courseId) return;
     setIsLoadingRoster(true);
     try {
-      const res = await courseService.getCourseRoster(courseId as string);
-
+      const res = await courseService.getCourseRoster(courseId);
       setRoster(Array.isArray(res) ? res : []);
     } catch (error) {
-      console.error("Failed to fetch roster:", error);
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        setAccessError({
+          status: error.status,
+          message: error.message,
+        });
+      }
     } finally {
       setIsLoadingRoster(false);
     }
-  };
-
-  const fetchCourseDetails = async () => {
-    try {
-      const res = await courseService.getCourseById(courseId as string);
-      const data = (res as any)?.data?.data || (res as any)?.data || res;
-      setCourseData(data);
-    } catch (error) {
-      console.error("Failed to fetch course:", error);
-    }
-  };
-
-  useEffect(() => {
-    fetchMaterials();
-    fetchRoster();
-    fetchCourseDetails();
   }, [courseId]);
 
+  const fetchCourseReports = useCallback(async () => {
+    if (!courseId) return;
+    setIsLoadingReports(true);
+    try {
+      const res = await weeklyReportService.getCourseReports(courseId);
+      setCourseReports(Array.isArray(res) ? res : []);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        setAccessError({
+          status: error.status,
+          message: error.message,
+        });
+      }
+    } finally {
+      setIsLoadingReports(false);
+    }
+  }, [courseId]);
+
+  const fetchCourseDetails = useCallback(async () => {
+    if (!courseId) return;
+    try {
+      const data = await courseService.getCourseById(courseId);
+      setCourseData(data);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        setAccessError({
+          status: error.status,
+          message: error.message,
+        });
+      }
+    }
+  }, [courseId]);
+
+  useEffect(() => {
+    setAccessError(null);
+    fetchCourseDetails();
+    fetchMaterials(false);
+    fetchRoster();
+    fetchCourseReports();
+  }, [fetchCourseDetails, fetchMaterials, fetchRoster, fetchCourseReports]);
+
+  const handleFileSelect = (file: File | undefined) => {
+    if (!file) return;
+    setUploadFeedback(null);
+
+    const validationError = validateMaterialFile(file);
+    if (validationError) {
+      setUploadFeedback({ type: "error", text: validationError });
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    setSelectedFile(file);
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    setFileTitle(baseName);
+  };
+
   const handleUpload = async () => {
-    if (!selectedFile || !fileTitle)
-      return alert("Please select a file and provide a title.");
+    if (isUploading) return;
+    if (!selectedFile || !fileTitle.trim()) {
+      setUploadFeedback({
+        type: "error",
+        text: "Please select a file and provide a document title.",
+      });
+      return;
+    }
+
+    const validationError = validateMaterialFile(selectedFile);
+    if (validationError) {
+      setUploadFeedback({ type: "error", text: validationError });
+      return;
+    }
 
     try {
       setIsUploading(true);
+      setUploadFeedback(null);
 
-      // Package the data for the backend!
       const formData = new FormData();
       formData.append("file", selectedFile);
-      formData.append("title", fileTitle);
-      formData.append("courseId", courseId as string);
-      // formData.append("description", "Optional description here");
+      formData.append("title", fileTitle.trim());
+      formData.append("courseId", courseId);
 
-      await materialService.uploadMaterial(formData);
+      const uploaded = await materialService.uploadMaterial(formData);
+      setUploadFeedback({
+        type: "success",
+        text: "Material uploaded successfully.",
+      });
 
-      alert("Material uploaded successfully!");
-
-      // Reset form
       setSelectedFile(null);
       setFileTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
-      fetchMaterials(); // Refresh the materials list to show the new upload
+
+      if (uploaded?.id) {
+        setMaterials((prev) => [uploaded, ...prev]);
+        setMaterialsFetchedAt(Date.now());
+      } else {
+        fetchMaterials(true);
+      }
     } catch (error) {
-      console.error("Upload failed:", error);
-      alert("Failed to upload material. Check console.");
+      setUploadFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to upload material."),
+      });
     } finally {
       setIsUploading(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    // Add a quick confirmation so they don't accidentally click it
-    if (!window.confirm("Are you sure you want to delete this material?"))
-      return;
+  const handleOpenMaterial = async (file: CourseMaterial) => {
+    let url = file.fileUrl;
+    if (Date.now() - materialsFetchedAt > SIGNED_URL_REFRESH_THRESHOLD_MS) {
+      const refreshed = await fetchMaterials(true);
+      const match = refreshed?.find((m) => m.id === file.id);
+      if (match?.fileUrl) url = match.fileUrl;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
 
+  const handleDelete = async (id: string) => {
+    if (deletingId) return;
+    if (!window.confirm("Are you sure you want to delete this material?")) {
+      return;
+    }
+
+    setDeletingId(id);
+    setUploadFeedback(null);
     try {
       await materialService.deleteMaterial(id);
-
-      // Update UI instantly by filtering out the deleted item
       setMaterials((prev) => prev.filter((item) => item.id !== id));
     } catch (error) {
-      console.error("Delete failed:", error);
-      alert("Failed to delete material.");
+      setUploadFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to delete material."),
+      });
+    } finally {
+      setDeletingId(null);
     }
   };
 
   const handleReportSubmit = async () => {
-    if (!selectedStudent) return;
+    if (!selectedStudent || isSubmittingReport) return;
+
+    const daysPresent = Number(reportForm.daysPresent);
+    const daysAbsent = Number(reportForm.daysAbsent);
+    const hasExamScore = reportForm.examScore.trim() !== "";
+    const examScore = hasExamScore ? Number(reportForm.examScore) : undefined;
+
+    if (!Number.isInteger(daysPresent) || daysPresent < 0 || daysPresent > 7) {
+      setReportError("Days present must be a whole number between 0 and 7.");
+      return;
+    }
+    if (!Number.isInteger(daysAbsent) || daysAbsent < 0 || daysAbsent > 7) {
+      setReportError("Days absent must be a whole number between 0 and 7.");
+      return;
+    }
+    if (
+      examScore !== undefined &&
+      (!Number.isFinite(examScore) || examScore < 0 || examScore > 100)
+    ) {
+      setReportError("Exam score must be between 0 and 100.");
+      return;
+    }
 
     setIsSubmittingReport(true);
+    setReportError(null);
     try {
-      // NOTE: We will build this backend route next!
-      const payload = {
-        courseId: courseId as string,
+      await weeklyReportService.submitWeeklyReport({
+        courseId,
         studentId: selectedStudent.studentId,
         behaviorStatus: reportForm.behaviorStatus,
-        daysPresent: Number(reportForm.daysPresent),
-        daysAbsent: Number(reportForm.daysAbsent),
+        daysPresent,
+        daysAbsent,
+        examScore,
         teacherComments:
           reportForm.teacherComments.trim() === ""
             ? undefined
-            : reportForm.teacherComments,
-        weekStartDate: new Date().toISOString(), // Just the date part, e.g. "2024-10-07"
-      };
+            : reportForm.teacherComments.trim(),
+        weekStartDate: new Date().toISOString(),
+      });
 
-      await weeklyReportService.submitWeeklyReport(payload);
-      alert(`Report submitted for ${selectedStudent.name}!`);
-
-      // Refresh the roster to change their status from "Pending" to today's date
+      setIsReportModalOpen(false);
+      setSelectedStudent(null);
       fetchRoster();
-
-      // Close modal (shadcn handles this via state or you can wrap in a controlled Dialog)
+      fetchCourseReports();
     } catch (error) {
-      console.error(error);
-      alert("Failed to submit report.");
+      setReportError(
+        getApiErrorMessage(error, "Failed to submit weekly report."),
+      );
     } finally {
       setIsSubmittingReport(false);
     }
   };
 
+  if (accessError) {
+    return (
+      <div className="max-w-lg mx-auto my-16 p-8 bg-white dark:bg-slate-950 rounded-2xl border border-red-200 text-center space-y-4">
+        <ShieldAlert className="h-12 w-12 text-red-500 mx-auto" />
+        <h2 className="text-2xl font-bold">
+          {accessError.status === 403 ? "Access Denied" : "Course Not Found"}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {accessError.status === 403
+            ? "You can only manage courses assigned to you."
+            : accessError.message || "This course is unavailable or archived."}
+        </p>
+        <Button asChild>
+          <Link href="/teacher/dashboard/classes">
+            <ArrowLeft className="mr-2 h-4 w-4" /> Back to My Classes
+          </Link>
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto pb-10">
-      {/* 1. Page Header & Back Button */}
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
           <Button
@@ -254,16 +393,16 @@ export default function ClassControlCenter() {
               {courseData?.title || "Loading Course..."}
             </h2>
             <p className="text-muted-foreground mt-1">
-              {/* If you have room/schedule in your schema, add them here. Otherwise just show the fee/category! */}
-              Category: {courseData?.category || "General"}
+              {courseData?.maxCapacity
+                ? `Capacity: ${roster.length} / ${courseData.maxCapacity} enrolled`
+                : "Class Management Hub"}
             </p>
           </div>
         </div>
       </div>
 
-      {/* 2. The Main Tabs */}
       <Tabs defaultValue="materials" className="w-full">
-        <TabsList className="grid w-full max-w-md grid-cols-2">
+        <TabsList className="grid w-full max-w-lg grid-cols-3">
           <TabsTrigger value="materials">
             <FileText className="mr-2 h-4 w-4" />
             Study Materials
@@ -272,6 +411,10 @@ export default function ClassControlCenter() {
             <Users className="mr-2 h-4 w-4" />
             Student Roster
           </TabsTrigger>
+          <TabsTrigger value="reports">
+            <ClipboardCheck className="mr-2 h-4 w-4" />
+            Reports ({courseReports.length})
+          </TabsTrigger>
         </TabsList>
 
         {/* --- TAB 1: MATERIALS --- */}
@@ -279,7 +422,19 @@ export default function ClassControlCenter() {
           value="materials"
           className="mt-6 space-y-6 animate-in fade-in duration-500"
         >
-          {/* Upload Dropzone Scaffold */}
+          {uploadFeedback && (
+            <div
+              className={`p-3 rounded-md text-sm flex items-center gap-2 ${
+                uploadFeedback.type === "error"
+                  ? "bg-red-50 border border-red-200 text-red-700"
+                  : "bg-green-50 border border-green-200 text-green-700"
+              }`}
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{uploadFeedback.text}</span>
+            </div>
+          )}
+
           <Card
             className={
               selectedFile
@@ -288,36 +443,29 @@ export default function ClassControlCenter() {
             }
           >
             <CardContent className="flex flex-col items-center justify-center py-8 text-center">
-              {/* Hidden File Input */}
               <input
                 type="file"
                 ref={fileInputRef}
                 className="hidden"
-                accept=".pdf,.doc,.docx"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    setSelectedFile(e.target.files[0]);
-                    setFileTitle(e.target.files[0].name.split(".")[0]); // Auto-fill title with filename
-                  }
-                }}
+                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                onChange={(e) => handleFileSelect(e.target.files?.[0])}
               />
 
               {!selectedFile ? (
-                // State A: Waiting for file
                 <>
                   <div className="h-14 w-14 bg-primary/20 rounded-full flex items-center justify-center mb-4">
                     <UploadCloud className="h-7 w-7 text-primary" />
                   </div>
                   <h3 className="text-lg font-semibold">Upload New Material</h3>
                   <p className="text-sm text-muted-foreground max-w-sm mt-1 mb-4">
-                    Files will be instantly available in the student's drawer.
+                    Allowed formats: PDF, JPG, PNG, WEBP (max 10 MB). Stored
+                    privately with signed access for enrolled students.
                   </p>
                   <Button onClick={() => fileInputRef.current?.click()}>
                     Select File
                   </Button>
                 </>
               ) : (
-                // State B: File Selected, Ready to Upload
                 <div className="w-full max-w-md space-y-4 text-left">
                   <div className="flex items-center justify-between p-3 bg-muted rounded-md border">
                     <div className="flex items-center space-x-3 overflow-hidden">
@@ -330,7 +478,11 @@ export default function ClassControlCenter() {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-muted-foreground hover:text-red-500"
-                      onClick={() => setSelectedFile(null)}
+                      onClick={() => {
+                        setSelectedFile(null);
+                        if (fileInputRef.current)
+                          fileInputRef.current.value = "";
+                      }}
                     >
                       <X className="h-4 w-4" />
                     </Button>
@@ -350,7 +502,7 @@ export default function ClassControlCenter() {
                     <Button
                       className="w-full"
                       onClick={handleUpload}
-                      disabled={isUploading || !fileTitle}
+                      disabled={isUploading || !fileTitle.trim()}
                     >
                       {isUploading ? (
                         <>
@@ -366,10 +518,26 @@ export default function ClassControlCenter() {
               )}
             </CardContent>
           </Card>
-          {/* List of Existing Materials */}
+
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Uploaded Files</CardTitle>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-lg">Uploaded Files</CardTitle>
+                <CardDescription>
+                  Signed download links remain valid for 15 minutes.
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isLoadingMaterials || isRefreshingLinks}
+                onClick={() => fetchMaterials(true)}
+              >
+                <RefreshCw
+                  className={`h-4 w-4 mr-2 ${isRefreshingLinks ? "animate-spin" : ""}`}
+                />
+                Refresh Links
+              </Button>
             </CardHeader>
             <CardContent>
               {isLoadingMaterials ? (
@@ -382,18 +550,19 @@ export default function ClassControlCenter() {
                 </p>
               ) : (
                 <div className="space-y-4">
-                  {/* 👉 Map over the REAL materials array */}
                   {materials.map((file) => (
                     <div
                       key={file.id}
                       className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/50 transition-colors"
                     >
-                      <div className="flex items-center space-x-3">
-                        <div className="p-2 bg-secondary/20 rounded text-secondary">
+                      <div className="flex items-center space-x-3 overflow-hidden">
+                        <div className="p-2 bg-secondary/20 rounded text-secondary shrink-0">
                           <FileText className="h-5 w-5" />
                         </div>
-                        <div>
-                          <p className="font-medium text-sm">{file.title}</p>
+                        <div className="truncate">
+                          <p className="font-medium text-sm truncate">
+                            {file.title}
+                          </p>
                           <p className="text-xs text-muted-foreground">
                             Uploaded{" "}
                             {new Date(file.createdAt).toLocaleDateString()}
@@ -401,24 +570,28 @@ export default function ClassControlCenter() {
                         </div>
                       </div>
 
-                      {/* 👉 THE FIX: Both buttons are now safely INSIDE the map loop! */}
-                      <div className="flex items-center space-x-1">
-                        <Button variant="ghost" size="icon" asChild>
-                          <a
-                            href={file.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            <Download className="h-4 w-4" />
-                          </a>
+                      <div className="flex items-center space-x-1 shrink-0">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Open / Download Material"
+                          disabled={isRefreshingLinks}
+                          onClick={() => handleOpenMaterial(file)}
+                        >
+                          <Download className="h-4 w-4" />
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
+                          disabled={deletingId === file.id}
                           className="text-red-500 hover:text-red-700 hover:bg-red-50"
                           onClick={() => handleDelete(file.id)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          {deletingId === file.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" />
+                          )}
                         </Button>
                       </div>
                     </div>
@@ -438,7 +611,8 @@ export default function ClassControlCenter() {
             <CardHeader>
               <CardTitle>Class Roster</CardTitle>
               <CardDescription>
-                Manage your students and write their weekly performance reports.
+                Manage your active students and submit weekly performance
+                reports.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -469,7 +643,7 @@ export default function ClassControlCenter() {
                     </TableRow>
                   ) : (
                     roster.map((student) => (
-                      <TableRow key={student.enrollmentId}>
+                      <TableRow key={student.enrollmentId || student.studentId}>
                         <TableCell className="font-medium">
                           {student.name}
                         </TableCell>
@@ -497,27 +671,32 @@ export default function ClassControlCenter() {
                           )}
                         </TableCell>
                         <TableCell className="text-right">
-                          {/* 👉 1. THE FIX: Just a simple button. No Dialog here! */}
-                          {student.lastReport === "Pending" ? (
+                          {student.status !== "ACTIVE" ? (
+                            <span className="text-xs text-muted-foreground">
+                              Inactive
+                            </span>
+                          ) : student.lastReport === "Pending" ? (
                             <Button
                               variant="outline"
                               size="sm"
                               onClick={() => {
                                 setSelectedStudent(student);
+                                setReportError(null);
                                 setReportForm({
                                   behaviorStatus: "NORMAL",
                                   daysPresent: "1",
                                   daysAbsent: "0",
+                                  examScore: "",
                                   teacherComments: "",
                                 });
-                                setIsReportModalOpen(true); // This opens the master modal safely
+                                setIsReportModalOpen(true);
                               }}
                             >
                               Write Report
                             </Button>
                           ) : (
                             <span className="text-sm text-muted-foreground font-medium">
-                              Done ✅
+                              Submitted
                             </span>
                           )}
                         </TableCell>
@@ -528,8 +707,14 @@ export default function ClassControlCenter() {
               </Table>
             </CardContent>
           </Card>
-          {/* 👉 2. THE MASTER MODAL: Placed safely OUTSIDE the table loop! */}
-          <Dialog open={isReportModalOpen} onOpenChange={setIsReportModalOpen}>
+
+          <Dialog
+            open={isReportModalOpen}
+            onOpenChange={(open) => {
+              setIsReportModalOpen(open);
+              if (!open) setReportError(null);
+            }}
+          >
             <DialogContent className="sm:max-w-106.25">
               <DialogHeader>
                 <DialogTitle>
@@ -540,11 +725,18 @@ export default function ClassControlCenter() {
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="grid gap-4 py-4">
+              {reportError && (
+                <div className="p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{reportError}</span>
+                </div>
+              )}
+
+              <div className="grid gap-4 py-2">
                 <div className="space-y-2">
-                  <Label>Behavior & Engagement</Label>
+                  <Label>Behavior &amp; Engagement</Label>
                   <Select
-                    defaultValue={reportForm.behaviorStatus}
+                    value={reportForm.behaviorStatus}
                     onValueChange={(val) =>
                       setReportForm({
                         ...reportForm,
@@ -565,11 +757,14 @@ export default function ClassControlCenter() {
                   </Select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-3 gap-3">
                   <div className="space-y-2">
                     <Label>Days Present</Label>
                     <Input
                       type="number"
+                      min={0}
+                      max={7}
+                      step={1}
                       value={reportForm.daysPresent}
                       onChange={(e) =>
                         setReportForm({
@@ -583,6 +778,9 @@ export default function ClassControlCenter() {
                     <Label>Days Absent</Label>
                     <Input
                       type="number"
+                      min={0}
+                      max={7}
+                      step={1}
                       value={reportForm.daysAbsent}
                       onChange={(e) =>
                         setReportForm({
@@ -592,12 +790,28 @@ export default function ClassControlCenter() {
                       }
                     />
                   </div>
+                  <div className="space-y-2">
+                    <Label>Exam Score</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      placeholder="Opt."
+                      value={reportForm.examScore}
+                      onChange={(e) =>
+                        setReportForm({
+                          ...reportForm,
+                          examScore: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-2">
                   <Label>Teacher Comments (Optional)</Label>
                   <Textarea
-                    placeholder="Add any specific notes about their progress this week..."
+                    placeholder="Add specific notes about their progress this week..."
                     value={reportForm.teacherComments}
                     onChange={(e) =>
                       setReportForm({
@@ -611,9 +825,14 @@ export default function ClassControlCenter() {
 
               <DialogFooter>
                 <Button
+                  variant="outline"
+                  onClick={() => setIsReportModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
                   onClick={handleReportSubmit}
                   disabled={isSubmittingReport}
-                  className="w-full"
                 >
                   {isSubmittingReport ? (
                     <>
@@ -627,6 +846,76 @@ export default function ClassControlCenter() {
               </DialogFooter>
             </DialogContent>
           </Dialog>
+        </TabsContent>
+
+        {/* --- TAB 3: SUBMITTED REPORTS HISTORY (H1 compliant: student.user.name only) --- */}
+        <TabsContent
+          value="reports"
+          className="mt-6 animate-in fade-in duration-500"
+        >
+          <Card>
+            <CardHeader>
+              <CardTitle>Submitted Weekly Reports</CardTitle>
+              <CardDescription>
+                Historical weekly evaluations for this course.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Student</TableHead>
+                    <TableHead>Week</TableHead>
+                    <TableHead>Attendance</TableHead>
+                    <TableHead>Score</TableHead>
+                    <TableHead>Behavior</TableHead>
+                    <TableHead>Comments</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {isLoadingReports ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="h-24 text-center">
+                        <Loader2 className="animate-spin h-6 w-6 text-primary mx-auto" />
+                      </TableCell>
+                    </TableRow>
+                  ) : courseReports.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={6}
+                        className="h-24 text-center text-muted-foreground"
+                      >
+                        No weekly reports submitted for this course yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    courseReports.map((report) => (
+                      <TableRow key={report.id}>
+                        <TableCell className="font-medium">
+                          {report.student?.user?.name || "Student"}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {new Date(report.weekStartDate).toLocaleDateString()}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {report.daysPresent}P / {report.daysAbsent}A
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {report.examScore ?? "—"}
+                        </TableCell>
+                        <TableCell className="text-xs font-medium">
+                          {report.behaviorStatus?.replace(/_/g, " ") || "—"}
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground max-w-xs truncate">
+                          {report.teacherComments || "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
     </div>

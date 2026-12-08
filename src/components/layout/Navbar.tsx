@@ -15,10 +15,10 @@ import {
   X, // 👉 Imported X (Close)
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useSession } from "@/lib/authClient";
+import { useSession, signOut } from "@/lib/authClient";
+import { getDefaultDashboardRoute } from "@/lib/authUtils";
 import { useState, useEffect } from "react";
 import { useTheme } from "next-themes";
-import { signOut } from "@/lib/authClient";
 import { useRouter } from "next/navigation";
 
 const theme = {
@@ -54,7 +54,7 @@ export function Navbar({ transparent = true }: { transparent?: boolean }) {
 
   const getDashboardRoute = () => {
     if (!session?.user) return "/login";
-    return "/dashboard";
+    return getDefaultDashboardRoute((session.user as any)?.role);
   };
 
   const navClasses = `fixed top-0 w-full transition-all duration-300 z-50 ${
@@ -127,7 +127,7 @@ export function Navbar({ transparent = true }: { transparent?: boolean }) {
             </Button>
           )}
 
-          {isPending ? (
+          {!mounted || isPending ? (
             <div className="hidden md:block h-10 w-24 bg-slate-200 dark:bg-slate-800 animate-pulse rounded-full"></div>
           ) : session?.user ? (
             <div className="relative">

@@ -1,120 +1,279 @@
-// src/lib/httpClient.ts
+// src/lib/axios/httpClient.ts
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
 
-if (!API_BASE_URL) {
-  throw new Error("API_BASE_URL is not defined in environment variables");
+export interface ApiErrorSource {
+  path: string;
+  message: string;
 }
 
-type ApiRequestOptions = RequestInit & {
-  params?: Record<string, string>;
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface PaginatedResult<T> {
+  data: T[];
+  meta: PaginationMeta;
+}
+
+export class ApiError extends Error {
+  status: number;
+  errorSources: ApiErrorSource[];
+
+  constructor(
+    message: string,
+    status: number,
+    errorSources: ApiErrorSource[] = [],
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.errorSources = errorSources;
+  }
+}
+
+export function getApiErrorMessage(
+  error: unknown,
+  fallback = "Something went wrong. Please try again.",
+): string {
+  if (error instanceof ApiError) {
+    if (error.errorSources.length > 0) {
+      const details = error.errorSources
+        .map((src) => (src.path ? `${src.path}: ${src.message}` : src.message))
+        .join(" • ");
+      return details || error.message || fallback;
+    }
+    return error.message || fallback;
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return fallback;
+}
+
+export function getFieldErrors(error: unknown): Record<string, string> {
+  if (!(error instanceof ApiError) || !error.errorSources.length) {
+    return {};
+  }
+  return error.errorSources.reduce<Record<string, string>>((acc, src) => {
+    if (src.path && !acc[src.path]) {
+      acc[src.path] = src.message;
+    }
+    return acc;
+  }, {});
+}
+
+type ApiRequestOptions = Omit<RequestInit, "body"> & {
+  params?: Record<string, string | number | boolean | undefined | null>;
+  body?: unknown;
+  skipAuthRedirect?: boolean;
 };
 
-// The core fetch wrapper
-async function fetchApi<TData>(
-  endpoint: string,
-  options: ApiRequestOptions = {},
-): Promise<TData> {
-  const { params, headers, ...restOptions } = options;
+let isRedirectingOn401 = false;
 
-  // 1. Construct the URL with query parameters if they exist
-  let url = `${API_BASE_URL}${endpoint}`;
-  if (params) {
-    const searchParams = new URLSearchParams(params);
-    url += `?${searchParams.toString()}`;
+function handleUnauthorizedRedirect(message: string) {
+  if (typeof window === "undefined" || isRedirectingOn401) return;
+  const pathname = window.location.pathname;
+  if (
+    pathname.startsWith("/login") ||
+    pathname.startsWith("/register") ||
+    pathname.startsWith("/forgot-password") ||
+    pathname.startsWith("/reset-password")
+  ) {
+    return;
   }
 
-  // 2. Prepare Headers
-  const defaultHeaders: HeadersInit = {
-    "Content-Type": "application/json",
-  };
+  isRedirectingOn401 = true;
+  const isDeactivated = /deactivat/i.test(message);
+  const reason = isDeactivated ? "deactivated" : "session_expired";
+  const callbackUrl = encodeURIComponent(pathname + window.location.search);
 
-  // 3. Handle Cookies for better-auth (Crucial Step!)
-  // In Next.js Server Components/Actions, we must manually pass the cookies forward.
-  // let cookieHeader = '';
-  // try {
-  //   const cookieStore = await cookies();
-  //   cookieHeader = cookieStore
-  //     .getAll()
-  //     .map((cookie) => `${cookie.name}=${cookie.value}`)
-  //     .join('; ');
-  // } catch (error) {
-  //   // This catch block safely ignores the error if this client is accidentally
-  //   // called from a pure Client Component where `cookies()` isn't available.
-  // }
-
-  // if (cookieHeader) {
-  //   defaultHeaders['Cookie'] = cookieHeader;
-  // }
-
-  // 4. Execute the Fetch
-  const response = await fetch(url, {
-    headers: {
-      ...defaultHeaders,
-      ...headers,
-    },
+  // Best-effort sign-out to clear stale cookies before redirecting
+  fetch(`${API_BASE_URL}/api/auth/sign-out`, {
+    method: "POST",
     credentials: "include",
-    ...restOptions,
-  });
-
-  // 5. Handle the Response
-  // Note: Your backend returns everything inside a `data` object, so we extract it here.
-  const jsonResponse = await response.json();
-
-  if (!response.ok) {
-    // If the backend throws an AppError, we catch it here.
-    console.error(
-      `API Error [${response.status}] on ${endpoint}:`,
-
-      jsonResponse.message,
-    );
-
-    // You can handle 401 Unauthorized globally here (e.g., redirecting to login)
-    // if you want, but often the middleware handles that better.
-
-    throw new Error(
-      jsonResponse.message || "An error occurred during the request",
-    );
-  }
-
-  // Return exactly what the components need (the actual data payload)
-  return jsonResponse.data as TData;
+  })
+    .catch(() => undefined)
+    .finally(() => {
+      window.location.href = `/login?reason=${reason}&callbackUrl=${callbackUrl}`;
+    });
 }
 
-// Export the clean methods
-export const httpClient = {
-  get: <TData>(endpoint: string, options?: ApiRequestOptions) =>
-    fetchApi<TData>(endpoint, { ...options, method: "GET" }),
+async function fetchEnvelope<TData>(
+  endpoint: string,
+  options: ApiRequestOptions = {},
+): Promise<{
+  success?: boolean;
+  message?: string;
+  data: TData;
+  meta?: PaginationMeta;
+}> {
+  const { params, headers, body, skipAuthRedirect, ...restOptions } = options;
 
-  post: <TData>(
+  let url = `${API_BASE_URL}${endpoint}`;
+  if (params) {
+    const searchParams = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        searchParams.append(key, String(value));
+      }
+    });
+    const qs = searchParams.toString();
+    if (qs) {
+      url += (url.includes("?") ? "&" : "?") + qs;
+    }
+  }
+
+  const isFormData =
+    typeof FormData !== "undefined" && body instanceof FormData;
+
+  const requestHeaders = new Headers(headers);
+  if (!isFormData && body !== undefined && !requestHeaders.has("Content-Type")) {
+    requestHeaders.set("Content-Type", "application/json");
+  }
+  if (isFormData) {
+    // Let the browser compute the exact multipart boundary automatically
+    requestHeaders.delete("Content-Type");
+  }
+
+  let preparedBody: BodyInit | undefined;
+  if (body !== undefined && body !== null) {
+    if (isFormData || typeof body === "string" || body instanceof Blob) {
+      preparedBody = body as BodyInit;
+    } else {
+      preparedBody = JSON.stringify(body);
+    }
+  }
+
+  const response = await fetch(url, {
+    ...restOptions,
+    headers: requestHeaders,
+    body: preparedBody,
+    credentials: "include",
+  });
+
+  const rawText = await response.text();
+  let jsonResponse: any = null;
+  if (rawText) {
+    try {
+      jsonResponse = JSON.parse(rawText);
+    } catch {
+      jsonResponse = null;
+    }
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      jsonResponse?.message ||
+      (response.status === 401
+        ? "Your session has expired. Please sign in again."
+        : response.status === 403
+          ? "You do not have permission to perform this action."
+          : response.status === 404
+            ? "The requested resource was not found."
+            : response.status === 409
+              ? "A conflict occurred with the current state of this resource."
+              : "An error occurred during the request.");
+
+    const errorSources: ApiErrorSource[] = Array.isArray(
+      jsonResponse?.errorSources,
+    )
+      ? jsonResponse.errorSources
+          .filter((item: any) => item && typeof item.message === "string")
+          .map((item: any) => ({
+            path: typeof item.path === "string" ? item.path : "",
+            message: item.message,
+          }))
+      : [];
+
+    if (response.status === 401 && !skipAuthRedirect) {
+      handleUnauthorizedRedirect(errorMessage);
+    }
+
+    throw new ApiError(errorMessage, response.status, errorSources);
+  }
+
+  if (jsonResponse && typeof jsonResponse === "object" && "data" in jsonResponse) {
+    return jsonResponse;
+  }
+
+  return { data: jsonResponse as TData };
+}
+
+export const httpClient = {
+  get: async <TData>(endpoint: string, options?: ApiRequestOptions) => {
+    const res = await fetchEnvelope<TData>(endpoint, {
+      ...options,
+      method: "GET",
+    });
+    return res.data;
+  },
+
+  getPaginated: async <TItem>(
+    endpoint: string,
+    options?: ApiRequestOptions,
+  ): Promise<PaginatedResult<TItem>> => {
+    const res = await fetchEnvelope<TItem[]>(endpoint, {
+      ...options,
+      method: "GET",
+    });
+    const items = Array.isArray(res.data) ? res.data : [];
+    const meta: PaginationMeta = res.meta ?? {
+      page: 1,
+      limit: items.length || 10,
+      total: items.length,
+      totalPages: 1,
+    };
+    return { data: items, meta };
+  },
+
+  post: async <TData>(
     endpoint: string,
     body?: unknown,
     options?: ApiRequestOptions,
-  ) =>
-    fetchApi<TData>(endpoint, {
+  ) => {
+    const res = await fetchEnvelope<TData>(endpoint, {
       ...options,
       method: "POST",
-      body: JSON.stringify(body),
-    }),
+      body,
+    });
+    return res.data;
+  },
 
-  put: <TData>(endpoint: string, body?: unknown, options?: ApiRequestOptions) =>
-    fetchApi<TData>(endpoint, {
-      ...options,
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
-
-  patch: <TData>(
+  put: async <TData>(
     endpoint: string,
     body?: unknown,
     options?: ApiRequestOptions,
-  ) =>
-    fetchApi<TData>(endpoint, {
+  ) => {
+    const res = await fetchEnvelope<TData>(endpoint, {
+      ...options,
+      method: "PUT",
+      body,
+    });
+    return res.data;
+  },
+
+  patch: async <TData>(
+    endpoint: string,
+    body?: unknown,
+    options?: ApiRequestOptions,
+  ) => {
+    const res = await fetchEnvelope<TData>(endpoint, {
       ...options,
       method: "PATCH",
-      body: JSON.stringify(body),
-    }),
+      body,
+    });
+    return res.data;
+  },
 
-  delete: <TData>(endpoint: string, options?: ApiRequestOptions) =>
-    fetchApi<TData>(endpoint, { ...options, method: "DELETE" }),
+  delete: async <TData>(endpoint: string, options?: ApiRequestOptions) => {
+    const res = await fetchEnvelope<TData>(endpoint, {
+      ...options,
+      method: "DELETE",
+    });
+    return res.data;
+  },
 };

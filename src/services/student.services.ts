@@ -1,22 +1,27 @@
 import { httpClient } from "@/lib/axios/httpClient";
-import { create } from "domain";
+
+export interface SetupStudentPayload {
+  schoolGrade: string;
+  contactNo?: string;
+  address?: string;
+  dateOfBirth?: string;
+}
+
+export interface UpdateStudentPayload {
+  contactNo?: string;
+  bloodGroup?: string;
+}
 
 export const studentServices = {
-  // Example: Fetch all students
   getAllStudents: async () => {
-    const response = await httpClient.get("/api/v1/students");
-    return response;
+    return httpClient.get<any[]>("/api/v1/students");
   },
 
-  updateStudent: async (studentId: string, payload: any) => {
-    const response = await httpClient.patch(
-      `/api/v1/students/${studentId}`,
-      payload,
-    );
-    return response;
+  updateStudent: async (studentId: string, payload: UpdateStudentPayload) => {
+    return httpClient.patch(`/api/v1/students/${studentId}`, payload);
   },
-  createStudentProfile: async (payload: any) => {
-    const response = await httpClient.post("/api/v1/profiles/setup-student", payload);
-    return response;
-  }
+
+  createStudentProfile: async (payload: SetupStudentPayload) => {
+    return httpClient.post("/api/v1/profiles/setup-student", payload);
+  },
 };

@@ -1,46 +1,67 @@
 import { httpClient } from "@/lib/axios/httpClient";
-import { Course, ICourseQuery, IPaginatedResponse } from "@/types/course.types";
+import {
+  Course,
+  CreateCoursePayload,
+  ICourseQuery,
+  IPaginatedResponse,
+  UpdateCoursePayload,
+} from "@/types/course.types";
 
 export const courseService = {
-  getAllCourses: async (query?: ICourseQuery) => {
-    // Safely build the query string (e.g., ?searchTerm=React&category=TECH)
-    const params = new URLSearchParams();
+  getAllCourses: async (
+    query?: ICourseQuery,
+  ): Promise<IPaginatedResponse<Course>> => {
+    return httpClient.getPaginated<Course>("/api/v1/courses", {
+      params: query
+        ? {
+            searchTerm: query.searchTerm,
+            courseFee: query.courseFee,
+            maxCapacity: query.maxCapacity,
+            teacherId: query.teacherId,
+            unassigned: query.unassigned,
+            page: query.page,
+            limit: query.limit,
+            sortBy: query.sortBy,
+            sortOrder: query.sortOrder,
+          }
+        : undefined,
+    });
+  },
 
-    if (query) {
-      Object.entries(query).forEach(([key, value]) => {
-        // Only append if the value actually exists (prevents things like ?searchTerm=undefined)
-        if (value !== undefined && value !== null && value !== "") {
-          params.append(key, value.toString());
-        }
-      });
-    }
+  getCourseRoster: async (courseId: string) => {
+    return httpClient.get<any[]>(`/api/v1/courses/${courseId}/roster`);
+  },
 
-    const queryString = params.toString() ? `?${params.toString()}` : "";
+  getCourseById: async (courseId: string) => {
+    return httpClient.get<Course>(`/api/v1/courses/${courseId}`);
+  },
 
-    // Notice the return type is now IPaginatedResponse<Course>
-    return httpClient.get<IPaginatedResponse<Course>>(
-      `/api/v1/courses${queryString}`,
+  getPublicSummary: async (courseId: string) => {
+    return httpClient.get<Course & { teacherName?: string | null }>(
+      `/api/v1/courses/${courseId}/public-summary`,
     );
   },
-  getCourseRoster: async (courseId: string) => {
-    // Matches the backend route we just created: /api/v1/courses/:courseId/roster
-    const response = await httpClient.get(`/api/v1/courses/${courseId}/roster`);
-    return response;
+
+  createCourse: async (payload: CreateCoursePayload) => {
+    return httpClient.post<Course>("/api/v1/courses", payload);
   },
-  getCourseById: async (courseId: string) => {
-    const response = await httpClient.get(`/api/v1/courses/${courseId}`);
-    return response;
+
+  updateCourse: async (courseId: string, payload: UpdateCoursePayload) => {
+    return httpClient.patch<Course>(`/api/v1/courses/${courseId}`, payload);
   },
-  createCourse: async (payload: any) => {
-    const response = await httpClient.post("/api/v1/courses", payload);
-    return response;
+
+  assignTeacher: async (courseId: string, teacherId: string | null) => {
+    return httpClient.patch<Course>(
+      `/api/v1/courses/${courseId}/assign-teacher`,
+      { teacherId },
+    );
+  },
+
+  deleteCourse: async (courseId: string) => {
+    return httpClient.delete(`/api/v1/courses/${courseId}`);
   },
 
   getRecommendations: async (courseId: string) => {
-    // Adjust the URL based on your actual Axios/Fetch setup
-    const response = await httpClient.get(
-      `/api/v1/courses/${courseId}/recommendations`,
-    );
-    return response;
+    return httpClient.get<any[]>(`/api/v1/courses/${courseId}/recommendations`);
   },
 };

@@ -2,23 +2,73 @@
 import { httpClient } from "@/lib/axios/httpClient";
 import { TeacherCourse } from "@/types/teacher.types";
 
+export interface TeacherAssignedCourse {
+  id: string;
+  title: string;
+  courseFee: number;
+}
+
+export interface ActiveTeacher {
+  id: string;
+  userId?: string;
+  name?: string;
+  email?: string;
+  image?: string | null;
+  contactNo?: string | null;
+  salary?: number | null;
+  bio?: string | null;
+  certifications?: string[] | string | null;
+  courses?: TeacherAssignedCourse[];
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+    image?: string | null;
+  };
+}
+
+export function getTeacherDisplayName(teacher: ActiveTeacher): string {
+  return teacher.user?.name || teacher.name || "Unknown Teacher";
+}
+
+export function getTeacherDisplayEmail(teacher: ActiveTeacher): string {
+  return teacher.user?.email || teacher.email || "";
+}
+
+export function getTeacherDisplayImage(
+  teacher: ActiveTeacher,
+): string | null | undefined {
+  return teacher.user?.image ?? teacher.image;
+}
+
 export const teacherService = {
-  // Fetches only the courses assigned to the logged-in teacher
   getMyClasses: async () => {
-    const response = await httpClient.get("/api/v1/teachers/my-classes");
-    // 👉 THE FIX: We must unwrap the Axios response to get the actual array!
-    return response;
+    return httpClient.get<TeacherCourse[]>("/api/v1/teachers/my-classes");
   },
+
   getAllTeachers: async () => {
-    const response = await httpClient.get("/api/v1/teachers");
-    return response;
+    return httpClient.get<ActiveTeacher[]>("/api/v1/teachers");
   },
-  // 👉 Add this to your service file
-  updateTeacher: async (teacherId: string, payload: any) => {
-    const response = await httpClient.patch(
+
+  updateTeacher: async (
+    teacherId: string,
+    payload: { contactNo?: string; salary?: number },
+  ) => {
+    return httpClient.patch<ActiveTeacher>(
       `/api/v1/teachers/${teacherId}`,
       payload,
     );
-    return response;
+  },
+
+  assignCourse: async (teacherId: string, courseId: string) => {
+    return httpClient.post(`/api/v1/teachers/${teacherId}/assign-course`, {
+      courseId,
+    });
+  },
+
+  unassignCourse: async (teacherId: string, courseId: string) => {
+    return httpClient.delete(
+      `/api/v1/teachers/${teacherId}/courses/${courseId}`,
+    );
   },
 };

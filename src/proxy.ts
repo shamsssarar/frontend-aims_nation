@@ -9,8 +9,13 @@ import {
 
 const authRoutes = ["/login", "/register", "/forgot-password"];
 
+function clearAuthCookies(response: NextResponse) {
+  response.cookies.delete("better-auth.session_token");
+  response.cookies.delete("__Secure-better-auth.session_token");
+}
+
 export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
   const sessionCookie =
     request.cookies.get("better-auth.session_token")?.value ||
@@ -19,52 +24,79 @@ export async function proxy(request: NextRequest) {
   const routeOwner = getRouteOwner(pathname);
   const isAuthRoute = authRoutes.some((route) => pathname.startsWith(route));
 
-  // Scenario A: Unauthenticated user trying to access protected route
-  // if (routeOwner !== null && !sessionCookie) {
-  //   const loginUrl = new URL("/login", request.url);
-  //   loginUrl.searchParams.set("callbackUrl", pathname);
-  //   return NextResponse.redirect(loginUrl);
-  // }
+  // Scenario A: Unauthenticated user trying to access any protected route
+  if (routeOwner !== null && !sessionCookie) {
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("callbackUrl", `${pathname}${search}`);
+    return NextResponse.redirect(loginUrl);
+  }
 
-  // Scenario B: Logged In User
-  if (sessionCookie) {
+  // Scenario B: Cookie is present on an auth route or protected route — verify live session
+  if (sessionCookie && (isAuthRoute || routeOwner !== null)) {
     let userRole: UserRole | null = null;
+    let sessionInvalidReason: "deactivated" | "session_expired" | null = null;
 
-    // 👉 1. Fetch the role FIRST if they are on an auth route OR a protected route
-    if (isAuthRoute || (routeOwner !== null && routeOwner !== "COMMON")) {
-      try {
-        const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000";
-        const authUrl = `${baseUrl}/api/auth/get-session`;
+    try {
+      const baseUrl = (
+        process.env.BACKEND_URL ||
+        process.env.NEXT_PUBLIC_API_BASE_URL ||
+        "http://localhost:5000"
+      ).replace(/\/$/, "");
 
-        const sessionResponse = await fetch(authUrl, {
-          headers: { cookie: request.headers.get("cookie") || "" },
-        });
+      const sessionResponse = await fetch(`${baseUrl}/api/auth/get-session`, {
+        headers: { cookie: request.headers.get("cookie") || "" },
+        cache: "no-store",
+      });
 
-        if (sessionResponse.ok) {
-          const sessionData = await sessionResponse.json();
-          userRole = sessionData?.user?.role?.toUpperCase() as UserRole;
+      if (sessionResponse.ok) {
+        const sessionData = await sessionResponse.json();
+        const role = sessionData?.user?.role;
+        if (sessionData?.user && role) {
+          userRole = String(role).toUpperCase() as UserRole;
+        } else {
+          sessionInvalidReason = "session_expired";
         }
-      } catch (error) {
-        console.error("Middleware Auth Fetch Error:", error);
+      } else {
+        const errBody = await sessionResponse.json().catch(() => null);
+        const msg = String(errBody?.message || "");
+        sessionInvalidReason = /deactivat/i.test(msg)
+          ? "deactivated"
+          : "session_expired";
       }
+    } catch (error) {
+      console.error("Proxy Auth Fetch Error:", error);
+      sessionInvalidReason = "session_expired";
     }
 
-    // 👉 2. The Login Redirect: Send them to their specific home base!
+    // Stale, expired, or soft-deleted session: clear cookie and never loop on auth routes
+    if (!userRole) {
+      if (isAuthRoute) {
+        const response = NextResponse.next();
+        clearAuthCookies(response);
+        return response;
+      }
+
+      const loginUrl = new URL("/login", request.url);
+      loginUrl.searchParams.set("callbackUrl", `${pathname}${search}`);
+      if (sessionInvalidReason) {
+        loginUrl.searchParams.set("reason", sessionInvalidReason);
+      }
+      const response = NextResponse.redirect(loginUrl);
+      clearAuthCookies(response);
+      return response;
+    }
+
+    // Authenticated user visiting an auth route -> send to their role dashboard
     if (isAuthRoute) {
-      const defaultRoute = userRole
-        ? getDefaultDashboardRoute(userRole)
-        : "/dashboard";
+      const defaultRoute = getDefaultDashboardRoute(userRole);
       return NextResponse.redirect(new URL(defaultRoute, request.url));
     }
 
-    // 👉 3. THE VAULT: Security Checks
+    // Authenticated user visiting a role-specific protected route
     if (routeOwner !== null && routeOwner !== "COMMON") {
-      // ✨ THE SMART ROUTER EXCEPTION ✨
-      // If a Teacher/Admin hits exactly "/dashboard" or "/dashboard/", instantly route
-      // them to their actual home. (This handles standard login redirects gracefully).
+      // Redirect Teacher/Admin landing on "/dashboard" to their own portal
       if (
         (pathname === "/dashboard" || pathname === "/dashboard/") &&
-        userRole &&
         userRole !== "STUDENT"
       ) {
         return NextResponse.redirect(
@@ -72,9 +104,10 @@ export async function proxy(request: NextRequest) {
         );
       }
 
-      // 🛑 The Strict Vault Door: If they try to access a deep student route
-      // (like /dashboard/my-courses), or roles don't match, SLAM THE DOOR.
-      if (!userRole || routeOwner !== userRole) {
+      const normalizedOwner =
+        routeOwner === "STUDENT" && userRole === "USER" ? "USER" : routeOwner;
+
+      if (normalizedOwner !== userRole) {
         console.warn(
           `[SECURITY] Blocked access to ${pathname}. Expected ${routeOwner}, got ${userRole}`,
         );

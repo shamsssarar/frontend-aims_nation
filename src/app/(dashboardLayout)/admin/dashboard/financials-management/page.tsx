@@ -1,14 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { adminService } from "@/services/admin.services";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { useCallback, useEffect, useState } from "react";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -20,75 +13,106 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  Loader2,
   CheckCircle,
   Search,
   Clock,
   DollarSign,
   Receipt,
+  AlertCircle,
+  Loader2,
+  XCircle,
 } from "lucide-react";
 import { paymentService } from "@/services/payment.services";
+import { getApiErrorMessage } from "@/lib/axios/httpClient";
+import { Payment, PaymentStatus } from "@/types/payment.types";
 import { AiMSNationInlineLoader } from "@/components/shared/AimsNationLoading";
 
+type FilterTab = "ALL" | PaymentStatus;
+
+function getPaymentBadgeClass(status: string) {
+  switch (status) {
+    case "PAID":
+      return "bg-green-50 text-green-700 border-green-200";
+    case "PENDING":
+      return "bg-amber-50 text-amber-700 border-amber-200";
+    case "FAILED":
+      return "bg-red-50 text-red-700 border-red-200";
+    case "CANCELLED":
+    default:
+      return "bg-slate-100 text-slate-600 border-slate-200";
+  }
+}
+
 export default function FinancialsManagementPage() {
-  const [payments, setPayments] = useState<any[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isApprovingId, setIsApprovingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  // Filtering States
-  const [filter, setFilter] = useState<"ALL" | "PENDING" | "PAID">("ALL");
+  const [filter, setFilter] = useState<FilterTab>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
-  const fetchPayments = async () => {
+  const fetchPayments = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await paymentService.getAllPayments();
-      // Adjust based on your Axios interceptor structure
-      const data = (res as any)?.data?.data || (res as any)?.data || res || [];
-      setPayments(data);
+      setPayments(Array.isArray(res) ? (res as Payment[]) : []);
     } catch (error) {
-      console.error("Failed to fetch payments:", error);
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to fetch payments."),
+      });
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchPayments();
-  }, []);
+  }, [fetchPayments]);
 
   const handleApprovePayment = async (paymentId: string) => {
+    if (isApprovingId) return;
     setIsApprovingId(paymentId);
+    setFeedback(null);
     try {
       await paymentService.confirmPayment(paymentId);
-      alert("Payment successfully approved!");
-      fetchPayments(); // Refresh the list to move it to PAID
+      setFeedback({
+        type: "success",
+        text: "Payment approved and enrollment activated.",
+      });
+      await fetchPayments();
     } catch (error) {
-      console.error(error);
-      alert("Failed to approve payment.");
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to approve payment."),
+      });
+      // Re-sync in case of 409 concurrent double-confirm or full capacity
+      await fetchPayments();
     } finally {
       setIsApprovingId(null);
     }
   };
 
-  // --- FILTERING LOGIC ---
   const filteredPayments = payments.filter((payment) => {
-    // 1. Match the tab filter
     if (filter !== "ALL" && payment.status !== filter) return false;
 
-    // 2. Match the search query (Searching by ID or Status)
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
+    if (searchQuery.trim()) {
+      const query = searchQuery.trim().toLowerCase();
       return (
         payment.id?.toLowerCase().includes(query) ||
-        payment.status?.toLowerCase().includes(query)
+        payment.status?.toLowerCase().includes(query) ||
+        payment.transactionId?.toLowerCase().includes(query) ||
+        payment.student?.user?.name?.toLowerCase().includes(query)
       );
     }
 
     return true;
   });
 
-  // Calculate quick stats for the header
   const totalRevenue = payments
     .filter((p) => p.status === "PAID")
     .reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -96,7 +120,6 @@ export default function FinancialsManagementPage() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
-      {/* HEADER & STATS */}
       <div className="flex flex-col md:flex-row md:justify-between md:items-end gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Financial Hub</h1>
@@ -140,36 +163,47 @@ export default function FinancialsManagementPage() {
         </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`p-3 rounded-md text-sm flex items-center gap-2 ${
+            feedback.type === "error"
+              ? "bg-red-50 border border-red-200 text-red-700"
+              : "bg-green-50 border border-green-200 text-green-700"
+          }`}
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
       <Card>
         <CardHeader className="pb-4">
-          <div className="flex flex-col sm:flex-row justify-between gap-4 items-center">
-            {/* TABS (Built with standard Tailwind to avoid needing to install shadcn tabs) */}
-            <div className="flex bg-slate-100 p-1 rounded-lg w-full sm:w-auto">
-              {(["ALL", "PENDING", "PAID"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setFilter(tab)}
-                  className={`flex-1 sm:flex-none px-6 py-2 rounded-md text-sm font-medium transition-all ${
-                    filter === tab
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-500 hover:text-slate-900"
-                  }`}
-                >
-                  {tab === "ALL"
-                    ? "All Invoices"
-                    : tab === "PENDING"
-                      ? "Pending"
-                      : "Paid"}
-                </button>
-              ))}
+          <div className="flex flex-col lg:flex-row justify-between gap-4 items-center">
+            <div className="flex flex-wrap bg-slate-100 p-1 rounded-lg w-full lg:w-auto">
+              {(["ALL", "PENDING", "PAID", "FAILED", "CANCELLED"] as const).map(
+                (tab) => (
+                  <button
+                    key={tab}
+                    onClick={() => setFilter(tab)}
+                    className={`flex-1 sm:flex-none px-4 py-2 rounded-md text-xs sm:text-sm font-medium transition-all ${
+                      filter === tab
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-500 hover:text-slate-900"
+                    }`}
+                  >
+                    {tab === "ALL"
+                      ? "All"
+                      : tab.charAt(0) + tab.slice(1).toLowerCase()}
+                  </button>
+                ),
+              )}
             </div>
 
-            {/* SEARCH BAR */}
-            <div className="relative w-full sm:w-72">
+            <div className="relative w-full lg:w-80">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
                 type="search"
-                placeholder="Search by Invoice ID..."
+                placeholder="Search by invoice, student, or tx ID..."
                 className="pl-8"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -194,15 +228,15 @@ export default function FinancialsManagementPage() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-32 text-center">
+                  <TableCell colSpan={7} className="h-32 text-center">
                     <AiMSNationInlineLoader />
                   </TableCell>
                 </TableRow>
               ) : filteredPayments.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={5}
-                    className="h-32 text-center text-muted-foreground flex-col items-center justify-center"
+                    colSpan={7}
+                    className="h-32 text-center text-muted-foreground"
                   >
                     <Receipt className="h-10 w-10 text-slate-200 mx-auto mb-2" />
                     No invoices found for this filter.
@@ -215,6 +249,7 @@ export default function FinancialsManagementPage() {
                       {payment.id.split("-")[0].toUpperCase()}
                     </TableCell>
                     <TableCell className="text-sm font-medium">
+                      {/* H8 compliant: reads only student.user.name */}
                       {payment.student?.user?.name || "Unknown Student"}
                     </TableCell>
                     <TableCell className="text-sm">
@@ -231,8 +266,8 @@ export default function FinancialsManagementPage() {
                           </span>
                         </div>
                       ) : (
-                        <span className="text-xs text-slate-400 italic">
-                          Manual / Cash
+                        <span className="text-xs text-slate-500">
+                          {payment.paymentMethod || "Manual / Cash"}
                         </span>
                       )}
                     </TableCell>
@@ -241,11 +276,7 @@ export default function FinancialsManagementPage() {
                     </TableCell>
                     <TableCell>
                       <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                          payment.status === "PAID"
-                            ? "bg-green-50 text-green-700 border-green-200"
-                            : "bg-amber-50 text-amber-700 border-amber-200"
-                        }`}
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getPaymentBadgeClass(payment.status)}`}
                       >
                         {payment.status}
                       </span>
@@ -259,14 +290,14 @@ export default function FinancialsManagementPage() {
                           onClick={() => handleApprovePayment(payment.id)}
                         >
                           {isApprovingId === payment.id ? (
-                            <AiMSNationInlineLoader />
+                            <Loader2 className="h-4 w-4 animate-spin" />
                           ) : (
                             <>
                               <CheckCircle className="mr-2 h-4 w-4" /> Approve
                             </>
                           )}
                         </Button>
-                      ) : (
+                      ) : payment.status === "PAID" ? (
                         <Button
                           size="sm"
                           variant="outline"
@@ -275,6 +306,11 @@ export default function FinancialsManagementPage() {
                         >
                           <CheckCircle className="mr-2 h-4 w-4" /> Cleared
                         </Button>
+                      ) : (
+                        <span className="inline-flex items-center text-xs font-medium text-muted-foreground">
+                          <XCircle className="mr-1 h-3.5 w-3.5" />
+                          {payment.status === "FAILED" ? "Failed" : "Cancelled"}
+                        </span>
                       )}
                     </TableCell>
                   </TableRow>

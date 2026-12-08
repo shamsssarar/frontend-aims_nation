@@ -1,11 +1,33 @@
 import type { NextConfig } from "next";
 
+const backendOrigin = (
+  process.env.BACKEND_URL ||
+  process.env.NEXT_PUBLIC_API_BASE_URL ||
+  "https://aims-nation-backend.vercel.app"
+).replace(/\/$/, "");
+
 const nextConfig: NextConfig = {
+  images: {
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "res.cloudinary.com",
+      },
+      {
+        protocol: "https",
+        hostname: "lh3.googleusercontent.com",
+      },
+      {
+        protocol: "https",
+        hostname: "images.unsplash.com",
+      },
+    ],
+  },
   async rewrites() {
     return [
       {
         source: "/api/:path*",
-        destination: "https://aims-nation-backend.vercel.app/api/:path*", // Your live backend URL!
+        destination: `${backendOrigin}/api/:path*`,
       },
     ];
   },

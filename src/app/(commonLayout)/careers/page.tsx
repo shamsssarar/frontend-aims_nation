@@ -23,12 +23,11 @@ import {
 import {
   Loader2,
   CheckCircle2,
-  Briefcase,
-  GraduationCap,
   Heart,
-  Sparkles,
   LinkIcon,
+  AlertCircle,
 } from "lucide-react";
+import { getApiErrorMessage } from "@/lib/axios/httpClient";
 import Link from "next/link";
 import { Hero } from "@/components/careers/Hero";
 import { Culture } from "@/components/careers/Culture";
@@ -37,6 +36,7 @@ import { Process } from "@/components/careers/Process";
 export default function CareersPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -50,14 +50,39 @@ export default function CareersPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setError(null);
+
+    const resumeUrl = formData.resumeLink.trim();
+    if (!/^https?:\/\/.+/i.test(resumeUrl)) {
+      setError("Resume link must be a valid http:// or https:// URL.");
+      return;
+    }
+    if (!formData.specialty) {
+      setError("Please select your primary subject / specialty.");
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
-      await careerService.submitApplication(formData);
+      await careerService.submitApplication({
+        ...formData,
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        phone: formData.phone.trim(),
+        resumeLink: resumeUrl,
+        experience: formData.experience.trim(),
+        message: formData.message.trim() || undefined,
+      });
       setIsSuccess(true);
-    } catch (error) {
-      console.error("Application failed:", error);
-      alert("Something went wrong. Please try again.");
+    } catch (err) {
+      setError(
+        getApiErrorMessage(
+          err,
+          "Could not submit your application. Please check your details and try again.",
+        ),
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -120,6 +145,12 @@ export default function CareersPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
+              {error && (
+                <div className="mb-4 p-3 rounded-md bg-red-50 border border-red-200 text-red-700 text-sm flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
               <form onSubmit={handleSubmit} className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">

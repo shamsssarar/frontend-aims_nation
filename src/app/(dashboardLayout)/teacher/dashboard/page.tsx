@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useSession } from "@/lib/authClient";
 import { teacherService } from "@/services/teacher.services";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Loader2, BookOpen, Users, FileText, Calendar } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Loader2, BookOpen, Users, ArrowRight } from "lucide-react";
 
 export default function TeacherOverviewPage() {
+  const router = useRouter();
   const { data: session, isPending: isAuthPending } = useSession();
   const [myClasses, setMyClasses] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -14,16 +18,15 @@ export default function TeacherOverviewPage() {
   useEffect(() => {
     if (isAuthPending) return;
     if (!session?.user?.id) {
-      setIsLoading(false);
+      router.replace("/login?callbackUrl=%2Fteacher%2Fdashboard");
       return;
     }
 
     const fetchTeacherData = async () => {
       try {
         setIsLoading(true);
-        // This now properly receives the unwrapped Array from your service!
         const data = await teacherService.getMyClasses();
-        setMyClasses(data as any[]);
+        setMyClasses(Array.isArray(data) ? data : []);
       } catch (error) {
         console.error("Failed to fetch teacher classes:", error);
       } finally {
@@ -32,7 +35,7 @@ export default function TeacherOverviewPage() {
     };
 
     fetchTeacherData();
-  }, [session?.user?.id, isAuthPending]);
+  }, [session?.user?.id, isAuthPending, router]);
 
   if (isAuthPending || isLoading) {
     return (
@@ -58,8 +61,7 @@ export default function TeacherOverviewPage() {
         </p>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {/* 👉 THE REAL CLASS COUNT */}
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         <Card className="border-t-4 border-t-primary">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium">My Classes</CardTitle>
@@ -67,41 +69,40 @@ export default function TeacherOverviewPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{totalClasses}</div>
-            <p className="text-xs text-muted-foreground mt-1">Active this semester</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Active assigned courses
+            </p>
           </CardContent>
         </Card>
 
-        {/* 👉 THE REAL STUDENT COUNT */}
         <Card className="border-t-4 border-t-secondary">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Total Students</CardTitle>
+            <CardTitle className="text-sm font-medium">
+              Total Active Students
+            </CardTitle>
             <Users className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{totalStudents}</div>
-            <p className="text-xs text-muted-foreground mt-1">Across all classes</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Across your assigned classes
+            </p>
           </CardContent>
         </Card>
 
-        <Card className="border-t-4 border-t-accent opacity-50">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Pending Reports</CardTitle>
-            <FileText className="h-4 w-4 text-muted-foreground" />
+        <Card className="border-t-4 border-t-primary/40 flex flex-col justify-between">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium">
+              Classroom Hub
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-accent">0</div>
-            <p className="text-xs text-muted-foreground mt-1">Weekly reports to write</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-t-4 border-t-muted-foreground opacity-50">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Next Class</CardTitle>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-lg font-bold">No Schedule</div>
-            <p className="text-xs text-muted-foreground mt-1">Check calendar</p>
+            <Button asChild className="w-full">
+              <Link href="/teacher/dashboard/classes">
+                Manage Classes &amp; Materials{" "}
+                <ArrowRight className="ml-2 h-4 w-4" />
+              </Link>
+            </Button>
           </CardContent>
         </Card>
       </div>

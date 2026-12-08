@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, Suspense, useEffect } from "react";
+import { useState, Suspense, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { authClient, useSession } from "@/lib/authClient";
+import { getDefaultDashboardRoute, sanitizeRedirectUrl } from "@/lib/authUtils";
+import { getApiErrorMessage } from "@/lib/axios/httpClient";
 import {
   Card,
   CardContent,
@@ -15,43 +17,46 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Loader2, GraduationCap } from "lucide-react";
-import { httpClient } from "@/lib/axios/httpClient";
+import { Loader2, AlertCircle } from "lucide-react";
 import Image from "next/image";
 import { studentServices } from "@/services/student.services";
 
 function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { data: session } = useSession();
 
-  const redirectUrl = searchParams.get("redirect") || "/dashboard";
+  const rawRedirect =
+    searchParams.get("callbackUrl") || searchParams.get("redirect");
+  const redirectUrl = sanitizeRedirectUrl(rawRedirect, "/dashboard");
 
+  const isRegisteringRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false); // 👉 Added Google loading state
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [error, setError] = useState("");
   const [formData, setFormData] = useState({
     name: "",
     email: "",
     password: "",
     contactNo: "",
     schoolGrade: "",
+    address: "",
     dateOfBirth: "",
   });
 
-  const { data: session } = useSession();
-
-  // 👉 2. The Auto-Teleport: If they have a session, push them out of the login page!
+  // Only auto-redirect if already logged in BEFORE submitting registration
   useEffect(() => {
-    if (session) {
-      // If the URL has a callbackUrl (like ?callbackUrl=/dashboard), send them there.
-      // Otherwise, default to /dashboard.
-      const destination = searchParams.get("callbackUrl") || "/dashboard";
-      router.push(destination);
+    if (session?.user && !isRegisteringRef.current) {
+      const role = (session.user as any)?.role;
+      const destination = rawRedirect
+        ? sanitizeRedirectUrl(rawRedirect, getDefaultDashboardRoute(role))
+        : getDefaultDashboardRoute(role);
+      router.replace(destination);
     }
-  }, [session, router, searchParams]);
+  }, [session, router, rawRedirect]);
 
   useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
-      // event.persisted is true if the page was restored from the browser cache
       if (event.persisted) {
         setIsLoading(false);
         setIsGoogleLoading(false);
@@ -63,62 +68,97 @@ function RegisterForm() {
       window.removeEventListener("pageshow", handlePageShow);
     };
   }, []);
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
+
+    const trimmedGrade = formData.schoolGrade.trim();
+    const trimmedContact = formData.contactNo.trim();
+    const trimmedAddress = formData.address.trim();
+
+    if (!trimmedGrade || trimmedGrade.length > 50) {
+      setError("School grade is required (1 to 50 characters).");
+      return;
+    }
+    if (trimmedContact.length > 15) {
+      setError("Contact number cannot exceed 15 characters.");
+      return;
+    }
+    if (trimmedAddress.length > 300) {
+      setError("Address cannot exceed 300 characters.");
+      return;
+    }
+
+    isRegisteringRef.current = true;
     setIsLoading(true);
+    setError("");
 
     try {
-      // 1. better-auth creates the user AND the backend hook creates a blank Student profile
-      const { data, error } = await authClient.signUp.email({
-        email: formData.email,
+      // 1. better-auth signs up the user (role is locked server-side to STUDENT)
+      const { error: signUpError } = await authClient.signUp.email({
+        email: formData.email.trim(),
         password: formData.password,
-        name: formData.name,
+        name: formData.name.trim(),
       });
 
-      if (error) {
-        alert(error.message || "Failed to create account.");
+      if (signUpError) {
+        setError(signUpError.message || "Failed to create account.");
+        isRegisteringRef.current = false;
         setIsLoading(false);
         return;
       }
 
-      // 2. The session cookie is now set! We immediately send a PATCH/PUT request
-      // to UPDATE the blank profile with the rest of the form data.
+      // 2. Complete student onboarding via POST /api/v1/profiles/setup-student (M4)
       try {
-        // 'data.user.id' is securely returned by better-auth the second the account is made
-        if (data?.user?.id) {
-          await studentServices.updateStudent(data.user.id, {
-            contactNo: formData.contactNo,
-            schoolGrade: formData.schoolGrade,
-            dateOfBirth: formData.dateOfBirth
-              ? new Date(formData.dateOfBirth).toISOString()
-              : undefined,
-          });
-        }
+        await studentServices.createStudentProfile({
+          schoolGrade: trimmedGrade,
+          contactNo: trimmedContact || undefined,
+          address: trimmedAddress || undefined,
+          dateOfBirth: formData.dateOfBirth
+            ? new Date(formData.dateOfBirth).toISOString()
+            : undefined,
+        });
       } catch (profileError) {
-        // We log this, but we don't stop the login process if it fails.
-        console.error("Profile update failed:", profileError);
+        // Account is created; log warning and let post-login onboarding gate prompt if needed
+        console.error(
+          "Student onboarding setup failed:",
+          getApiErrorMessage(profileError),
+        );
       }
 
-      // 3. Teleport them to the dashboard!
-      router.push(redirectUrl);
-    } catch (error) {
-      console.error("Registration error:", error);
-      alert("Something went wrong. Please try again.");
+      window.location.href = redirectUrl;
+    } catch (err) {
+      console.error("Registration error:", err);
+      setError(getApiErrorMessage(err, "Something went wrong. Please try again."));
+      isRegisteringRef.current = false;
       setIsLoading(false);
     }
   };
 
-  // 👉 Added Google Sign Up Function
   const handleGoogleSignUp = async () => {
+    if (isGoogleLoading || isLoading) return;
     setIsGoogleLoading(true);
+    setError("");
+
     try {
-      await authClient.signIn.social({
+      const result = await authClient.signIn.social({
         provider: "google",
-        callbackURL: "https://aims-nation-frontend.vercel.app/dashboard",
+        callbackURL: `${window.location.origin}${redirectUrl}`,
       });
-    } catch (error) {
-      console.error("Google signup failed:", error);
-      alert("Google signup failed. Please try again.");
+
+      if (result?.error) {
+        setError(
+          result.error.message ||
+            "Google sign-up is currently unavailable. Please register with email.",
+        );
+        setIsGoogleLoading(false);
+      }
+    } catch (err) {
+      console.error("Google signup failed:", err);
+      setError(
+        "Google sign-up is currently unavailable. Please register with email.",
+      );
       setIsGoogleLoading(false);
     }
   };
@@ -146,7 +186,13 @@ function RegisterForm() {
       </CardHeader>
 
       <CardContent>
-        {/* 👉 Placed Google Button at the top of the Register form */}
+        {error && (
+          <div className="mb-4 p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <Button
           type="button"
           variant="outline"
@@ -198,12 +244,13 @@ function RegisterForm() {
             <Input
               id="name"
               type="text"
-              placeholder="e.g. Bruce Wayne"
+              placeholder="e.g. Ayesha Rahman"
               value={formData.name}
               onChange={(e) =>
                 setFormData({ ...formData, name: e.target.value })
               }
               required
+              autoComplete="name"
               className="focus-visible:ring-primary"
             />
           </div>
@@ -214,12 +261,13 @@ function RegisterForm() {
             <Input
               id="email"
               type="email"
-              placeholder="bruce@example.com"
+              placeholder="you@example.com"
               value={formData.email}
               onChange={(e) =>
                 setFormData({ ...formData, email: e.target.value })
               }
               required
+              autoComplete="email"
               className="focus-visible:ring-primary"
             />
           </div>
@@ -230,39 +278,31 @@ function RegisterForm() {
             <Input
               id="password"
               type="password"
-              placeholder="••••••••"
+              placeholder="At least 8 characters"
               value={formData.password}
               onChange={(e) =>
                 setFormData({ ...formData, password: e.target.value })
               }
               required
-              minLength={6}
+              minLength={8}
+              autoComplete="new-password"
               className="focus-visible:ring-primary"
             />
           </div>
 
           <hr className="my-4 border-slate-100" />
 
-          <div className="space-y-2">
-            <Label htmlFor="contactNo">Contact Number</Label>
-            <Input
-              id="contactNo"
-              type="tel"
-              placeholder="e.g. 01711..."
-              value={formData.contactNo}
-              onChange={(e) =>
-                setFormData({ ...formData, contactNo: e.target.value })
-              }
-              className="focus-visible:ring-primary"
-            />
-          </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="schoolGrade">School Grade</Label>
+              <Label htmlFor="schoolGrade">
+                School Grade <span className="text-red-500">*</span>
+              </Label>
               <Input
                 id="schoolGrade"
                 type="text"
                 placeholder="e.g. Class 8"
+                required
+                maxLength={50}
                 value={formData.schoolGrade}
                 onChange={(e) =>
                   setFormData({ ...formData, schoolGrade: e.target.value })
@@ -282,6 +322,36 @@ function RegisterForm() {
                 className="focus-visible:ring-primary text-slate-600"
               />
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="contactNo">Contact Number</Label>
+            <Input
+              id="contactNo"
+              type="tel"
+              maxLength={15}
+              placeholder="e.g. 01711..."
+              value={formData.contactNo}
+              onChange={(e) =>
+                setFormData({ ...formData, contactNo: e.target.value })
+              }
+              className="focus-visible:ring-primary"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="address">Address (Optional)</Label>
+            <Input
+              id="address"
+              type="text"
+              maxLength={300}
+              placeholder="e.g. Banani, Dhaka"
+              value={formData.address}
+              onChange={(e) =>
+                setFormData({ ...formData, address: e.target.value })
+              }
+              className="focus-visible:ring-primary"
+            />
           </div>
 
           <Button
@@ -305,7 +375,7 @@ function RegisterForm() {
         <p className="text-sm text-slate-600">
           Already have an account?{" "}
           <Link
-            href={`/login?redirect=${encodeURIComponent(redirectUrl)}`}
+            href={`/login?callbackUrl=${encodeURIComponent(redirectUrl)}`}
             className="font-semibold text-secondary hover:text-secondary/80 transition-colors"
           >
             Sign In

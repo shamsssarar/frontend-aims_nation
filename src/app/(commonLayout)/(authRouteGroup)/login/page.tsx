@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signIn, useSession } from "@/lib/authClient"; // Your better-auth client
+import Link from "next/link";
+import { signIn, useSession } from "@/lib/authClient";
+import { getDefaultDashboardRoute, sanitizeRedirectUrl } from "@/lib/authUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,33 +16,67 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { Eye, EyeOff, Loader2, AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 
-export default function LoginPage() {
+const DEMO_LOGIN_ENABLED =
+  process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN !== "false";
+
+const DEMO_ACCOUNTS = {
+  ADMIN: {
+    email:
+      process.env.NEXT_PUBLIC_DEMO_ADMIN_EMAIL || "aimsnation@gmail.com",
+    password:
+      process.env.NEXT_PUBLIC_DEMO_ADMIN_PASSWORD || "YourStrongPassword123!",
+  },
+  TEACHER: {
+    email:
+      process.env.NEXT_PUBLIC_DEMO_TEACHER_EMAIL || "shamssarar27@gmail.com",
+    password:
+      process.env.NEXT_PUBLIC_DEMO_TEACHER_PASSWORD || "AimsNation2026!",
+  },
+  STUDENT: {
+    email: process.env.NEXT_PUBLIC_DEMO_STUDENT_EMAIL || "",
+    password: process.env.NEXT_PUBLIC_DEMO_STUDENT_PASSWORD || "",
+  },
+} as const;
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const { data: session } = useSession();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
-  const searchParams = useSearchParams();
-  const { data: session } = useSession();
 
-  // 👉 2. The Auto-Teleport: If they have a session, push them out of the login page!
+  const rawRedirect =
+    searchParams.get("callbackUrl") || searchParams.get("redirect");
+  const reason = searchParams.get("reason");
+
+  const reasonMessage =
+    reason === "deactivated"
+      ? "This account has been deactivated. Please contact an administrator."
+      : reason === "session_expired"
+        ? "Your session has expired. Please sign in again."
+        : null;
+
+  // Redirect already authenticated users to their safe target or role dashboard
   useEffect(() => {
-    if (session) {
-      // If the URL has a callbackUrl (like ?callbackUrl=/dashboard), send them there.
-      // Otherwise, default to /dashboard.
-      const destination = searchParams.get("callbackUrl") || "/dashboard";
-      router.push(destination);
+    if (session?.user) {
+      const role = (session.user as any)?.role;
+      const destination = rawRedirect
+        ? sanitizeRedirectUrl(rawRedirect, getDefaultDashboardRoute(role))
+        : getDefaultDashboardRoute(role);
+      router.replace(destination);
     }
-  }, [session, router, searchParams]);
+  }, [session, router, rawRedirect]);
 
   useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
-      // event.persisted is true if the page was restored from the browser cache
       if (event.persisted) {
         setIsLoading(false);
         setIsGoogleLoading(false);
@@ -53,54 +89,85 @@ export default function LoginPage() {
     };
   }, []);
 
-  // --- NEW: Demo Credentials Helper ---
-  const fillDemoCredentials = (role: "ADMIN" | "TEACHER") => {
-    if (role === "ADMIN") {
-      setEmail("aimsnation.bd@gmail.com");
-      setPassword("password123");
-    } else {
-      setEmail("shamssarar27@gmail.com");
-      setPassword("AimsNation2026!");
-    }
+  const fillDemoCredentials = (role: "ADMIN" | "TEACHER" | "STUDENT") => {
+    const account = DEMO_ACCOUNTS[role];
+    if (!account.email || !account.password) return;
+    setError("");
+    setEmail(account.email);
+    setPassword(account.password);
   };
-  // ------------------------------------
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setIsLoading(true);
     setError("");
 
-    // The better-auth magic function
-    const { data, error: authError } = await signIn.email({
-      email,
-      password,
-    });
+    try {
+      const { data, error: authError } = await signIn.email({
+        email: email.trim(),
+        password,
+      });
 
-    if (authError) {
-      setError(authError.message || "Invalid email or password.");
+      if (authError) {
+        if (authError.status === 403) {
+          setError(
+            authError.message ||
+              "This account has been deactivated. Please contact support.",
+          );
+        } else {
+          setError(authError.message || "Invalid email or password.");
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      const role = (data?.user as any)?.role;
+      const destination = rawRedirect
+        ? sanitizeRedirectUrl(rawRedirect, getDefaultDashboardRoute(role))
+        : getDefaultDashboardRoute(role);
+
+      window.location.href = destination;
+    } catch (err) {
+      console.error("Login error:", err);
+      setError("Unable to sign in right now. Please try again.");
       setIsLoading(false);
-      return;
     }
-
-    // Success! The middleware will catch them and route them appropriately
-    window.location.href = "/dashboard";
   };
 
   const handleGoogleSignIn = async () => {
+    if (isGoogleLoading || isLoading) return;
     setIsGoogleLoading(true);
     setError("");
 
     try {
-      await signIn.social({
+      const callbackPath = rawRedirect
+        ? sanitizeRedirectUrl(rawRedirect, "/dashboard")
+        : "/dashboard";
+      const result = await signIn.social({
         provider: "google",
-        callbackURL: "/dashboard", // Where they go after Google approves
+        callbackURL: `${window.location.origin}${callbackPath}`,
       });
+
+      if (result?.error) {
+        setError(
+          result.error.message ||
+            "Google sign-in is currently unavailable. Please use email and password.",
+        );
+        setIsGoogleLoading(false);
+      }
     } catch (err) {
       console.error("Google login failed:", err);
-      setError("Google login failed. Please try again.");
+      setError(
+        "Google sign-in is currently unavailable. Please try email and password.",
+      );
       setIsGoogleLoading(false);
     }
   };
+
+  const registerHref = rawRedirect
+    ? `/register?callbackUrl=${encodeURIComponent(sanitizeRedirectUrl(rawRedirect))}`
+    : "/register";
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4 pt-24">
@@ -112,7 +179,6 @@ export default function LoginPage() {
       >
         <Card className="border-t-4 border-t-primary shadow-lg">
           <CardHeader className="space-y-1 text-center">
-            {/* You can replace this H1 with an actual <img src="/logo.png" /> later */}
             <CardTitle className="text-3xl font-bold tracking-tight text-primary">
               AIMS Nation
             </CardTitle>
@@ -121,41 +187,66 @@ export default function LoginPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="flex flex-col gap-3 mb-6">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full text-xs text-primary hover:bg-primary/5 hover:text-primary border-primary/20"
-                onClick={() => fillDemoCredentials("ADMIN")}
-              >
-                Demo Admin
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full text-xs text-secondary hover:bg-secondary/5 hover:text-secondary border-secondary/20"
-                onClick={() => fillDemoCredentials("TEACHER")}
-              >
-                Demo Teacher
-              </Button>
-            </div>
+            {DEMO_LOGIN_ENABLED && (
+              <>
+                <div className="grid grid-cols-2 gap-2 mb-5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isLoading || isGoogleLoading}
+                    className="w-full text-xs text-primary hover:bg-primary/5 hover:text-primary border-primary/20"
+                    onClick={() => fillDemoCredentials("ADMIN")}
+                  >
+                    Demo Admin
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isLoading || isGoogleLoading}
+                    className="w-full text-xs text-secondary hover:bg-secondary/5 hover:text-secondary border-secondary/20"
+                    onClick={() => fillDemoCredentials("TEACHER")}
+                  >
+                    Demo Teacher
+                  </Button>
+                  {DEMO_ACCOUNTS.STUDENT.email &&
+                    DEMO_ACCOUNTS.STUDENT.password && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isLoading || isGoogleLoading}
+                        className="col-span-2 w-full text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 border-slate-200"
+                        onClick={() => fillDemoCredentials("STUDENT")}
+                      >
+                        Demo Student
+                      </Button>
+                    )}
+                </div>
 
-            <div className="relative mb-6">
-              <div className="absolute inset-0 flex items-center">
-                <span className="w-full border-t border-slate-200 dark:border-slate-800" />
+                <div className="relative mb-5">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t border-slate-200 dark:border-slate-800" />
+                  </div>
+                  <div className="relative flex justify-center text-xs uppercase">
+                    <span className="bg-white dark:bg-slate-950 px-2 text-slate-500">
+                      Or login manually
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {reasonMessage && !error && (
+              <div className="mb-4 p-3 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                <span>{reasonMessage}</span>
               </div>
-              <div className="relative flex justify-center text-xs uppercase">
-                <span className="bg-white dark:bg-slate-950 px-2 text-slate-500">
-                  Or login manually
-                </span>
-              </div>
-            </div>
-            {/* ------------------------- */}
+            )}
 
             <form onSubmit={handleLogin} className="space-y-4">
               {error && (
-                <div className="p-3 text-sm text-red-500 bg-red-50 rounded-md">
-                  {error}
+                <div className="p-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{error}</span>
                 </div>
               )}
               <div className="space-y-2">
@@ -163,40 +254,39 @@ export default function LoginPage() {
                 <Input
                   id="email"
                   type="email"
-                  placeholder="bruce@example.com"
+                  placeholder="you@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
-                  className="focus-visible:ring-secondary" // Touches of the gold!
+                  autoComplete="email"
+                  className="focus-visible:ring-secondary"
                 />
               </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="password">Password</Label>
-                  <a
+                  <Link
                     href="/forgot-password"
                     className="text-xs text-primary hover:underline"
                   >
                     Forgot password?
-                  </a>
+                  </Link>
                 </div>
 
-                {/* We wrap the input in a relative div so we can float the button inside it */}
                 <div className="relative">
                   <Input
                     id="password"
-                    /* Switch between text and password dynamically */
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
-                    /* Add pr-10 so the text doesn't type underneath the icon! */
+                    autoComplete="current-password"
                     className="pr-10 focus-visible:ring-secondary"
                   />
 
-                  {/* The clickable eye icon */}
                   <button
                     type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-primary transition-colors"
                   >
@@ -211,7 +301,7 @@ export default function LoginPage() {
               <Button
                 type="submit"
                 className="w-full bg-primary hover:bg-primary/90 transition-all"
-                disabled={isLoading}
+                disabled={isLoading || isGoogleLoading}
               >
                 {isLoading ? (
                   <>
@@ -269,17 +359,31 @@ export default function LoginPage() {
           </CardContent>
           <CardFooter className="flex justify-center">
             <div className="text-sm text-muted-foreground">
-              Don't have an account?{" "}
-              <a
-                href="/register"
+              Don&apos;t have an account?{" "}
+              <Link
+                href={registerHref}
                 className="text-secondary font-semibold hover:underline"
               >
                 Sign up
-              </a>
+              </Link>
             </div>
           </CardFooter>
         </Card>
       </motion.div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-muted/30">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        </div>
+      }
+    >
+      <LoginForm />
+    </Suspense>
   );
 }

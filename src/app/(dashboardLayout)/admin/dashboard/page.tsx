@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { adminService } from "@/services/admin.services";
+import { paymentService } from "@/services/payment.services";
+import { getApiErrorMessage } from "@/lib/axios/httpClient";
+import { Payment } from "@/types/payment.types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Users, BookOpen, Banknote, AlertCircle } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -14,9 +16,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { CheckCircle, Loader2 } from "lucide-react"; // Make sure Loader2 and CheckCircle are imported!
-import { paymentService } from "@/services/payment.services";
+import {
+  Users,
+  BookOpen,
+  Banknote,
+  AlertCircle,
+  CheckCircle,
+  Loader2,
+} from "lucide-react";
 import { AiMSNationInlineLoader } from "@/components/shared/AimsNationLoading";
+
 export default function AdminDashboard() {
   const [analytics, setAnalytics] = useState({
     totalStudents: 0,
@@ -25,39 +34,21 @@ export default function AdminDashboard() {
     pendingPaymentsCount: 0,
   });
   const [isLoading, setIsLoading] = useState(true);
-  const [pendingInvoices, setPendingInvoices] = useState<any[]>([]);
+  const [pendingInvoices, setPendingInvoices] = useState<Payment[]>([]);
   const [isApprovingId, setIsApprovingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  useEffect(() => {
-    const fetchAnalytics = async () => {
-      try {
-        const res = await adminService.getAnalytics();
-
-        setAnalytics(
-          res && typeof res === "object" && "totalStudents" in res
-            ? (res as typeof analytics)
-            : {
-                totalStudents: 0,
-                totalCourses: 0,
-                totalRevenue: 0,
-                pendingPaymentsCount: 0,
-              },
-        );
-      } catch (error) {
-        console.error("Failed to fetch admin analytics:", error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchAnalytics();
-  }, []);
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     setIsLoading(true);
     try {
-      // Fetch Analytics
-      const analyticsRes = await adminService.getAnalytics();
+      const [analyticsRes, paymentsRes] = await Promise.all([
+        adminService.getAnalytics(),
+        paymentService.getAllPayments(),
+      ]);
+
       setAnalytics(
         analyticsRes &&
           typeof analyticsRes === "object" &&
@@ -71,32 +62,42 @@ export default function AdminDashboard() {
             },
       );
 
-      // Fetch Payments and filter ONLY the pending ones
-      const paymentsRes = await paymentService.getAllPayments();
-      const allPayments = Array.isArray(paymentsRes) ? paymentsRes : [];
-      const pending = allPayments.filter((p: any) => p.status === "PENDING");
-      setPendingInvoices(pending);
+      const allPayments = Array.isArray(paymentsRes)
+        ? (paymentsRes as Payment[])
+        : [];
+      setPendingInvoices(allPayments.filter((p) => p.status === "PENDING"));
     } catch (error) {
-      console.error("Failed to fetch dashboard data:", error);
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to load admin dashboard data."),
+      });
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchDashboardData();
-  }, []);
+  }, [fetchDashboardData]);
 
   const handleApprovePayment = async (paymentId: string) => {
+    if (isApprovingId) return;
     setIsApprovingId(paymentId);
+    setFeedback(null);
     try {
       await paymentService.confirmPayment(paymentId);
-      alert("Payment successfully approved!");
-      // Re-run the fetcher so the revenue goes UP and the pending count goes DOWN!
-      fetchDashboardData();
+      setFeedback({
+        type: "success",
+        text: "Payment approved and student enrollment activated.",
+      });
+      await fetchDashboardData();
     } catch (error) {
-      console.error(error);
-      alert("Failed to approve payment.");
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to approve payment."),
+      });
+      // Refresh in case of 409 concurrent confirm or stale state
+      await fetchDashboardData();
     } finally {
       setIsApprovingId(null);
     }
@@ -107,13 +108,24 @@ export default function AdminDashboard() {
       <div>
         <h1 className="text-3xl font-bold tracking-tight">Command Center</h1>
         <p className="text-muted-foreground mt-2">
-          Overview of AiMS Nation's platform health and financials.
+          Overview of AiMS Nation&apos;s platform health and financials.
         </p>
       </div>
 
-      {/* --- KPI CARDS ROW --- */}
+      {feedback && (
+        <div
+          className={`p-3 rounded-md text-sm flex items-center gap-2 ${
+            feedback.type === "error"
+              ? "bg-red-50 border border-red-200 text-red-700"
+              : "bg-green-50 border border-green-200 text-green-700"
+          }`}
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {/* Card 1: Total Students */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">
@@ -132,7 +144,6 @@ export default function AdminDashboard() {
           </CardContent>
         </Card>
 
-        {/* Card 2: Active Courses */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">
@@ -149,7 +160,6 @@ export default function AdminDashboard() {
           </CardContent>
         </Card>
 
-        {/* Card 3: Total Revenue */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Revenue</CardTitle>
@@ -166,7 +176,6 @@ export default function AdminDashboard() {
           </CardContent>
         </Card>
 
-        {/* Card 4: Pending Payments */}
         <Card
           className={
             analytics.pendingPaymentsCount > 0 && !isLoading
@@ -201,17 +210,17 @@ export default function AdminDashboard() {
         </Card>
       </div>
 
-      {/* --- ACTION REQUIRED SECTION --- */}
       <div className="mt-8">
         <h2 className="text-xl font-semibold tracking-tight mb-4">
-          Action Required: Unpaid Invoices
+          Action Required: Pending Invoices
         </h2>
         <Card>
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Invoice ID</TableHead>
-                {/* Depending on what your API returns, you can show Student Name/Course Name here too */}
+                <TableHead>Student</TableHead>
+                <TableHead>Method</TableHead>
                 <TableHead>Amount Due</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Action</TableHead>
@@ -220,30 +229,36 @@ export default function AdminDashboard() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="h-24 text-center">
+                  <TableCell colSpan={6} className="h-24 text-center">
                     <AiMSNationInlineLoader />
                   </TableCell>
                 </TableRow>
               ) : pendingInvoices.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={4}
+                    colSpan={6}
                     className="h-24 text-center text-muted-foreground"
                   >
-                    All caught up! No pending invoices at this time. 🎉
+                    All caught up! No pending invoices at this time.
                   </TableCell>
                 </TableRow>
               ) : (
                 pendingInvoices.map((invoice) => (
                   <TableRow key={invoice.id}>
                     <TableCell className="font-medium text-xs font-mono">
-                      {invoice.id.split("-")[0].toUpperCase()}...
+                      {invoice.id.split("-")[0].toUpperCase()}
+                    </TableCell>
+                    <TableCell className="text-sm font-medium">
+                      {invoice.student?.user?.name || "Unknown Student"}
+                    </TableCell>
+                    <TableCell className="text-xs uppercase text-muted-foreground">
+                      {invoice.paymentMethod || "Manual / Cash"}
                     </TableCell>
                     <TableCell className="font-semibold text-red-600">
                       ৳ {invoice.amount?.toLocaleString()}
                     </TableCell>
                     <TableCell>
-                      <span className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold bg-red-50 text-red-700 border-red-200">
+                      <span className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold bg-amber-50 text-amber-700 border-amber-200">
                         PENDING
                       </span>
                     </TableCell>

@@ -1,43 +1,70 @@
 // src/services/career.services.ts
 import { httpClient } from "@/lib/axios/httpClient";
 
+export type CareerStatus = "PENDING" | "REVIEWED" | "REJECTED" | "HIRED";
+export type UpdatableCareerStatus = "PENDING" | "REVIEWED" | "REJECTED";
+
+export interface CareerApplication {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string | null;
+  specialty?: string | null;
+  experience?: string | null;
+  resumeLink?: string | null;
+  message?: string | null;
+  status: CareerStatus;
+  createdAt?: string;
+}
+
+export interface HireTeacherResponse {
+  teacherName: string;
+  email: string;
+  temporaryPassword: string;
+  requiresPasswordReset?: boolean;
+}
+
 export const careerService = {
   getAllApplications: async () => {
-    const response = await httpClient.get("/api/v1/careers/");
-    return response;
+    return httpClient.get<CareerApplication[]>("/api/v1/careers");
   },
 
-  // 1. Fetch only REVIEWED and HIRED applicants for the dropdown
   getEligibleApplicants: async () => {
-    const response = await httpClient.get(`/api/v1/careers`);
-    // Assuming response.data.data contains the array based on standard API responses
-    const allApps = Array.isArray(response) ? response : [];
-    return allApps.filter(
-      (app: any) => app.status === "REVIEWED" || app.status === "HIRED",
+    const allApps = await httpClient.get<CareerApplication[]>("/api/v1/careers");
+    const list = Array.isArray(allApps) ? allApps : [];
+    return list.filter(
+      (app) => app.status === "REVIEWED" || app.status === "HIRED",
     );
   },
 
   updateApplicationStatus: async (
     id: string,
-    status: "REVIEWED" | "REJECTED",
+    status: UpdatableCareerStatus,
   ) => {
-    return await httpClient.patch(`/api/v1/careers/${id}/status`, { status });
+    return httpClient.patch<CareerApplication>(`/api/v1/careers/${id}/status`, {
+      status,
+    });
   },
 
-  // 2. The Hire Route passing the Salary payload
   hireApplicant: async (
     applicationId: string,
     payload: { salary: number; bio?: string },
   ) => {
-    const response = await httpClient.post(
+    return httpClient.post<HireTeacherResponse>(
       `/api/v1/careers/${applicationId}/hire`,
       payload,
     );
-    return response;
   },
 
-  submitApplication: async (payload: any) => {
-    const response = await httpClient.post("/api/v1/careers/apply", payload);
-    return response;
+  submitApplication: async (payload: {
+    name: string;
+    email: string;
+    phone: string;
+    specialty: string;
+    experience: string;
+    resumeLink: string;
+    message?: string;
+  }) => {
+    return httpClient.post<CareerApplication>("/api/v1/careers/apply", payload);
   },
 };

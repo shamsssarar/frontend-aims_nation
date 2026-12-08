@@ -8,10 +8,13 @@ import {
   LogOut,
   Briefcase,
   GraduationCap,
+  KeyRound,
+  ShieldCheck,
+  Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useSession, signOut, authClient } from "@/lib/authClient";
-import { useRouter } from "next/navigation";
+import { useSession, authClient } from "@/lib/authClient";
+import { getDefaultDashboardRoute } from "@/lib/authUtils";
 import {
   Sidebar,
   SidebarContent,
@@ -25,94 +28,16 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { title } from "process";
 
-// Our navigation blueprint matching the backend APIs we built
-const navItems = [
-  // 👉 Universal Links (Everyone sees these)
-  {
-    title: "Dashboard",
-    url: "/dashboard",
-    icon: Home,
-    allowedRoles: ["STUDENT", "TEACHER", "ADMIN", "USER"],
-  },
-  {
-    title: "My-Profile",
-    url: "/my-profile",
-    icon: Settings,
-    allowedRoles: ["STUDENT", "TEACHER", "ADMIN"],
-  },
-
-  // 👉 Student Links
-  {
-    title: "My Courses",
-    url: "/dashboard/my-courses",
-    icon: BookOpen,
-    allowedRoles: ["STUDENT", "USER"],
-  },
-  {
-    title: "My Invoices",
-    url: "/dashboard/my-invoices",
-    icon: FileText,
-    allowedRoles: ["STUDENT", "USER"],
-  },
-
-  // 👉 Teacher Links
-  {
-    title: "My Classes",
-    url: "/teacher/dashboard/classes",
-    icon: GraduationCap,
-    allowedRoles: ["TEACHER"],
-  },
-  {
-    title: "Upload Materials",
-    url: "/teacher/dashboard/materials",
-    icon: FileText,
-    allowedRoles: ["TEACHER"],
-  },
-
-  // 👉 Admin Links (The Command Center)
-  {
-    title: "Manage Courses",
-    url: "/admin/dashboard/courses-management",
-    icon: BookOpen,
-    allowedRoles: ["ADMIN"],
-  },
-  {
-    title: "Financial Hub",
-    url: "/admin/dashboard/financials-management",
-    icon: FileText,
-    allowedRoles: ["ADMIN"],
-  },
-  {
-    title: "Careers (ATS)",
-    url: "/admin/dashboard/careers-management",
-    icon: Briefcase,
-    allowedRoles: ["ADMIN"],
-  },
-  {
-    title: "Teacher Management",
-    url: "/admin/dashboard/teachers-management",
-    icon: Settings,
-    allowedRoles: ["ADMIN"],
-  },
-  {
-    title: "Hire Teacher",
-    url: "/admin/dashboard/hire-teacher",
-    icon: Briefcase,
-    allowedRoles: ["ADMIN"],
-  },
-  {
-    title: "Student Management",
-    url: "/admin/dashboard/students-management",
-    icon: GraduationCap,
-    allowedRoles: ["ADMIN"],
-  },
-];
+type NavItem = {
+  title: string;
+  url: string;
+  icon: React.ComponentType<{ className?: string }>;
+  allowedRoles: string[];
+};
 
 export function AppSidebar() {
-  const router = useRouter();
-  const { data: session } = useSession();
+  const { data: session, isPending } = useSession();
   const { setOpenMobile } = useSidebar();
 
   const handleLogout = async () => {
@@ -120,12 +45,101 @@ export function AppSidebar() {
     window.location.href = "/login";
   };
 
-  const userRole = (session?.user as any)?.role?.toUpperCase() || "STUDENT";
+  const userRole = (session?.user as any)?.role?.toUpperCase() || "";
+  const homeUrl = getDefaultDashboardRoute(userRole);
 
-  // Only keep the links where the user's role exists in the allowedRoles array
-  const filteredItems = navItems.filter((item) =>
-    item.allowedRoles.includes(userRole),
-  );
+  const navItems: NavItem[] = [
+    // Universal Links
+    {
+      title: "Dashboard",
+      url: homeUrl,
+      icon: Home,
+      allowedRoles: ["STUDENT", "TEACHER", "ADMIN", "USER"],
+    },
+    {
+      title: "My Profile",
+      url: "/my-profile",
+      icon: Settings,
+      allowedRoles: ["STUDENT", "TEACHER", "ADMIN", "USER"],
+    },
+    {
+      title: "Change Password",
+      url: "/change-password",
+      icon: KeyRound,
+      allowedRoles: ["STUDENT", "TEACHER", "ADMIN", "USER"],
+    },
+
+    // Student Links
+    {
+      title: "My Courses",
+      url: "/dashboard/my-courses",
+      icon: BookOpen,
+      allowedRoles: ["STUDENT", "USER"],
+    },
+    {
+      title: "My Invoices",
+      url: "/dashboard/my-invoices",
+      icon: FileText,
+      allowedRoles: ["STUDENT", "USER"],
+    },
+
+    // Teacher Links
+    {
+      title: "My Classes",
+      url: "/teacher/dashboard/classes",
+      icon: GraduationCap,
+      allowedRoles: ["TEACHER"],
+    },
+
+    // Admin Links
+    {
+      title: "Manage Courses",
+      url: "/admin/dashboard/courses-management",
+      icon: BookOpen,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Financial Hub",
+      url: "/admin/dashboard/financials-management",
+      icon: FileText,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Careers (ATS)",
+      url: "/admin/dashboard/careers-management",
+      icon: Briefcase,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Hire Teacher",
+      url: "/admin/dashboard/hire-teacher",
+      icon: Briefcase,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Teacher Management",
+      url: "/admin/dashboard/teachers-management",
+      icon: Users,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Student Management",
+      url: "/admin/dashboard/students-management",
+      icon: GraduationCap,
+      allowedRoles: ["ADMIN"],
+    },
+    {
+      title: "Users & Roles",
+      url: "/admin/dashboard/users-management",
+      icon: ShieldCheck,
+      allowedRoles: ["ADMIN"],
+    },
+  ];
+
+  const filteredItems =
+    isPending || !userRole
+      ? []
+      : navItems.filter((item) => item.allowedRoles.includes(userRole));
 
   return (
     <Sidebar variant="inset">
@@ -166,7 +180,7 @@ export function AppSidebar() {
               {session?.user?.name || "Loading..."}
             </p>
             <p className="text-xs truncate uppercase font-medium text-primary">
-              {userRole}
+              {userRole || "..."}
             </p>
             <p className="text-xs text-muted-foreground truncate">
               {session?.user?.email}

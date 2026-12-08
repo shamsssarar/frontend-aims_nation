@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Sheet,
   SheetContent,
@@ -11,10 +11,18 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { materialService } from "@/services/material.services";
+import { ApiError, getApiErrorMessage } from "@/lib/axios/httpClient";
 import { CourseMaterial } from "@/types/material.types";
-import { FileText, Download, AlertCircle, FileQuestion } from "lucide-react";
+import {
+  FileText,
+  Download,
+  AlertCircle,
+  FileQuestion,
+  RefreshCw,
+} from "lucide-react";
 
-// The props this drawer needs to function
+const SIGNED_URL_REFRESH_THRESHOLD_MS = 14 * 60 * 1000; // Refresh before 15-min Cloudinary expiry
+
 interface CourseMaterialsSheetProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -29,59 +37,108 @@ export function CourseMaterialsSheet({
   courseTitle,
 }: CourseMaterialsSheetProps) {
   const [materials, setMaterials] = useState<CourseMaterial[] | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 👉 LAZY FETCHING: Only fetch when the drawer is actually opened!
+  const loadMaterials = useCallback(
+    async (silent = false) => {
+      if (!courseId) return null;
+      if (silent) {
+        setIsRefreshing(true);
+      } else {
+        setIsLoading(true);
+      }
+      setError(null);
+
+      try {
+        const data = await materialService.getCourseMaterials(courseId);
+        const list = Array.isArray(data) ? data : [];
+        setMaterials(list);
+        setFetchedAt(Date.now());
+        return list;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403) {
+          setError(
+            "Access denied. An active enrollment in this course is required to view materials.",
+          );
+        } else {
+          setError(
+            getApiErrorMessage(
+              err,
+              "Unable to load course materials at this time.",
+            ),
+          );
+        }
+        return null;
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
+    },
+    [courseId],
+  );
+
   useEffect(() => {
-    // If closed or no course selected, reset and do nothing
     if (!isOpen || !courseId) {
       setMaterials(null);
+      setFetchedAt(0);
+      setError(null);
       return;
     }
 
-    let isMounted = true;
-    setIsLoading(true);
-    setError(null);
+    loadMaterials(false);
+  }, [isOpen, courseId, loadMaterials]);
 
-    materialService
-      .getCourseMaterials(courseId)
-      .then((data) => {
-        if (isMounted) setMaterials(data);
-      })
-      .catch((err) => {
-        console.error("Failed to load materials:", err);
-        if (isMounted)
-          setError("Unable to load course materials at this time.");
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
+  const handleOpenMaterial = async (file: CourseMaterial) => {
+    let targetUrl = file.fileUrl;
 
-    return () => {
-      isMounted = false;
-    };
-  }, [isOpen, courseId]);
+    // Auto-refresh signed Cloudinary URLs if the drawer has stayed open > 14 minutes
+    if (Date.now() - fetchedAt > SIGNED_URL_REFRESH_THRESHOLD_MS) {
+      const freshList = await loadMaterials(true);
+      const refreshed = freshList?.find((m) => m.id === file.id);
+      if (refreshed?.fileUrl) {
+        targetUrl = refreshed.fileUrl;
+      }
+    }
+
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+  };
 
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
-      {/* We use a wider drawer (sm:max-w-md) to fit long PDF titles */}
       <SheetContent className="sm:max-w-md overflow-y-auto">
         <SheetHeader className="mb-6">
-          <SheetTitle className="text-2xl text-primary">
-            Classroom Materials
-          </SheetTitle>
-          <SheetDescription>
-            Files and documents for{" "}
-            <span className="font-semibold text-foreground">
-              {courseTitle || "this course"}
-            </span>
-            .
-          </SheetDescription>
+          <div className="flex items-start justify-between gap-2 pr-6">
+            <div>
+              <SheetTitle className="text-2xl text-primary">
+                Classroom Materials
+              </SheetTitle>
+              <SheetDescription>
+                Files and documents for{" "}
+                <span className="font-semibold text-foreground">
+                  {courseTitle || "this course"}
+                </span>
+                . Download links stay active for 15 minutes.
+              </SheetDescription>
+            </div>
+            <Button
+              size="icon"
+              variant="outline"
+              title="Refresh download links"
+              disabled={isLoading || isRefreshing}
+              onClick={() => loadMaterials(true)}
+              className="shrink-0"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+            </Button>
+          </div>
         </SheetHeader>
 
         <div className="flex flex-col gap-4">
-          {/* STATE 1: Loading Skeleton */}
           {isLoading && (
             <>
               <Skeleton className="h-16 w-full rounded-lg" />
@@ -90,22 +147,28 @@ export function CourseMaterialsSheet({
             </>
           )}
 
-          {/* STATE 2: Error Boundary */}
           {!isLoading && error && (
             <div className="flex flex-col items-center justify-center p-6 text-center bg-red-50 rounded-lg border border-red-100">
               <AlertCircle className="h-10 w-10 text-red-500 mb-2" />
               <p className="text-sm text-red-600 font-medium">{error}</p>
-              <Button
-                variant="outline"
-                className="mt-4 border-red-200 text-red-600 hover:bg-red-100"
-                onClick={() => onOpenChange(false)}
-              >
-                Close Drawer
-              </Button>
+              <div className="flex gap-2 mt-4">
+                <Button
+                  variant="outline"
+                  onClick={() => loadMaterials(false)}
+                >
+                  Retry
+                </Button>
+                <Button
+                  variant="outline"
+                  className="border-red-200 text-red-600 hover:bg-red-100"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Close
+                </Button>
+              </div>
             </div>
           )}
 
-          {/* STATE 3: The Empty State */}
           {!isLoading && !error && materials?.length === 0 && (
             <div className="flex flex-col items-center justify-center py-12 text-center opacity-80">
               <div className="bg-muted p-4 rounded-full mb-3">
@@ -113,13 +176,12 @@ export function CourseMaterialsSheet({
               </div>
               <h3 className="font-semibold text-foreground">No files yet</h3>
               <p className="text-sm text-muted-foreground mt-1 max-w-62.5">
-                Your instructor hasn't uploaded any materials for this course
-                yet.
+                Your instructor hasn&apos;t uploaded any materials for this
+                course yet.
               </p>
             </div>
           )}
 
-          {/* STATE 4: The Success Grid (Files) */}
           {!isLoading && !error && materials && materials.length > 0 && (
             <div className="space-y-3">
               {materials.map((file) => (
@@ -141,20 +203,15 @@ export function CourseMaterialsSheet({
                     </div>
                   </div>
 
-                  {/* Secure Download / Open Link */}
                   <Button
                     size="icon"
                     variant="ghost"
+                    title="Open / Download Material"
+                    disabled={isRefreshing}
+                    onClick={() => handleOpenMaterial(file)}
                     className="text-secondary hover:text-secondary hover:bg-secondary/10 shrink-0 ml-2"
-                    asChild
                   >
-                    <a
-                      href={file.fileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <Download className="h-4 w-4" />
-                    </a>
+                    <Download className="h-4 w-4" />
                   </Button>
                 </div>
               ))}

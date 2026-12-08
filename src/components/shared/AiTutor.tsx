@@ -2,15 +2,10 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 import { useState, useRef, useEffect } from "react";
-import { aiService } from "@/services/ai.services"; // 👉 Importing your new service
-import {
-  Send,
-  Bot,
-  User,
-  Sparkles,
-  MessageCircle,
-  X,
-} from "lucide-react";
+import { useParams } from "next/navigation";
+import { useSession } from "@/lib/authClient";
+import { aiService } from "@/services/ai.services";
+import { Send, Bot, User, Sparkles, MessageCircle, X } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -25,8 +20,25 @@ type Message = {
   role: "user" | "model";
   text: string;
 };
+type AiTutorProps = {
+  courseId?: string;
+  isAuthenticated?: boolean;
+};
 
-export default function AiTutor() {
+export default function AiTutor({
+  courseId: courseIdProp,
+  isAuthenticated: isAuthenticatedProp,
+}: AiTutorProps = {}) {
+  const { data: session } = useSession();
+  const params = useParams();
+  const routeCourseId =
+    typeof params?.courseId === "string"
+      ? params.courseId
+      : typeof params?.id === "string"
+        ? params.id
+        : undefined;
+  const courseId = courseIdProp ?? routeCourseId;
+  const isAuthenticated = isAuthenticatedProp ?? Boolean(session?.user);
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -51,33 +63,37 @@ export default function AiTutor() {
     if (!input.trim() || isLoading) return;
 
     const userMessage = input.trim();
-    setInput(""); // 👉 Clear input immediately for snappy UX
-
-    // 1. Add user message to UI
+    setInput("");
     setMessages((prev) => [...prev, { role: "user", text: userMessage }]);
     setIsLoading(true);
 
     try {
-      // 2. Format history exactly how the Gemini API expects it
-      // We skip the first greeting message to save tokens, or keep it if you want.
-      const formattedHistory = messages.slice(1).map((msg) => ({
-        role: msg.role,
-        parts: [{ text: msg.text }],
-      }));
+      let aiResponseText = "";
 
-      // 3. Call your clean frontend service
-      const aiResponseText = await aiService.askTutor(userMessage, formattedHistory);
+      if (isAuthenticated) {
+        // private/auth flow
+        const formattedHistory = messages.slice(1).map((msg) => ({
+          role: msg.role,
+          parts: [{ text: msg.text }],
+        }));
+        aiResponseText = await aiService.askTutor(
+          userMessage,
+          formattedHistory,
+          courseId,
+        );
+      } else {
+        // public/read-only flow
+        aiResponseText = await aiService.askTutorPublic(userMessage);
+      }
 
-      // 4. Update UI with the AI's response
       setMessages((prev) => [...prev, { role: "model", text: aiResponseText }]);
-      
     } catch (error) {
       console.error("AI Error:", error);
       setMessages((prev) => [
         ...prev,
         {
           role: "model",
-          text: "I'm having trouble connecting to my servers. Please try again!",
+          text: "I'm having trouble connecting. Please try again.",
         },
       ]);
     } finally {
@@ -91,7 +107,12 @@ export default function AiTutor() {
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 20, scale: 0.95, transformOrigin: "bottom right" }}
+            initial={{
+              opacity: 0,
+              y: 20,
+              scale: 0.95,
+              transformOrigin: "bottom right",
+            }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
@@ -106,6 +127,9 @@ export default function AiTutor() {
                   </div>
                   AiMS Tutor
                 </CardTitle>
+                <p className="text-xs opacity-90">
+                  {isAuthenticated ? "Private Mode" : "Public Read-Only Mode"}
+                </p>
                 <button
                   onClick={() => setIsOpen(false)}
                   className="hover:bg-white/20 p-1.5 rounded-full transition-colors"
@@ -167,7 +191,11 @@ export default function AiTutor() {
                           key={i}
                           className="w-1.5 h-1.5 bg-slate-400 dark:bg-slate-500 rounded-full"
                           animate={{ y: [0, -4, 0] }}
-                          transition={{ repeat: Infinity, duration: 0.6, delay }}
+                          transition={{
+                            repeat: Infinity,
+                            duration: 0.6,
+                            delay,
+                          }}
                         />
                       ))}
                     </div>

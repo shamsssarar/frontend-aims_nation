@@ -13,8 +13,8 @@ type SessionWithRole = OriginalSessionReturn & {
   } | null;
 };
 export const authClient = createAuthClient({
-  // This must point to your backend URL (e.g., http://localhost:5000)
-  baseURL: `${process.env.NEXT_PUBLIC_API_BASE_URL}`,
+  // Points to backend API origin (or same-origin proxy when NEXT_PUBLIC_API_BASE_URL is unset)
+  baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || undefined,
 });
 
 // Destructure the incredibly useful hooks so you can use them easily in your pages

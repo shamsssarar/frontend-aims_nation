@@ -1,62 +1,77 @@
 "use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AiMSNationInlineLoader } from "@/components/shared/AimsNationLoading";
-import { useEffect, useState } from "react";
-import { Loader2, Check, X } from "lucide-react";
-import { careerService } from "@/services/career.services";
+import {
+  Check,
+  X,
+  ExternalLink,
+  AlertCircle,
+  Loader2,
+  UserPlus,
+} from "lucide-react";
+import {
+  careerService,
+  CareerApplication,
+  UpdatableCareerStatus,
+} from "@/services/career.services";
+import { getApiErrorMessage } from "@/lib/axios/httpClient";
+import { Button } from "@/components/ui/button";
 
 export default function CareerManagementPage() {
-  const [applications, setApplications] = useState<any[]>([]);
+  const [applications, setApplications] = useState<CareerApplication[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  // Fetch the talent pool when the page loads
-  const fetchApplications = async () => {
+  const fetchApplications = useCallback(async () => {
     try {
       setIsLoading(true);
       const response = await careerService.getAllApplications();
-
-      // DEBUGGING: Look at your browser's console (F12) to see this!
-      console.log("FULL API RESPONSE:", response);
-
-      // Let's make the extraction extremely safe based on what we see in the console
-      let appsData = [];
-
-      if (Array.isArray(response)) {
-        appsData = response; // Just in case it returns a raw array
-      } else if (
-        (response as any)?.data &&
-        Array.isArray((response as any).data)
-      ) {
-        appsData = (response as any).data;
-      } else if (
-        (response as any)?.data?.data &&
-        Array.isArray((response as any).data.data)
-      ) {
-        appsData = (response as any).data.data;
-      }
-
-      console.log("EXTRACTED ARRAY:", appsData);
-      setApplications(appsData);
+      setApplications(Array.isArray(response) ? response : []);
     } catch (error) {
-      console.error("Failed to fetch applications. Error details:", error);
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(error, "Failed to fetch applications."),
+      });
     } finally {
       setIsLoading(false);
     }
-  };
-  useEffect(() => {
-    fetchApplications();
   }, []);
 
-  // Handle the status update
+  useEffect(() => {
+    fetchApplications();
+  }, [fetchApplications]);
+
+  // M8 compliant: only PENDING | REVIEWED | REJECTED allowed (never HIRED)
   const handleUpdateStatus = async (
     id: string,
-    newStatus: "REVIEWED" | "REJECTED",
+    newStatus: UpdatableCareerStatus,
   ) => {
+    if (updatingId) return;
+    setUpdatingId(id);
+    setFeedback(null);
     try {
       await careerService.updateApplicationStatus(id, newStatus);
-      // Refresh the list so the UI updates instantly
-      fetchApplications();
+      setFeedback({
+        type: "success",
+        text: `Application status updated to ${newStatus}.`,
+      });
+      await fetchApplications();
     } catch (error) {
-      console.error(`Failed to mark as ${newStatus}:`, error);
+      setFeedback({
+        type: "error",
+        text: getApiErrorMessage(
+          error,
+          `Failed to mark application as ${newStatus}.`,
+        ),
+      });
+    } finally {
+      setUpdatingId(null);
     }
   };
 
@@ -73,24 +88,37 @@ export default function CareerManagementPage() {
       <div>
         <h2 className="text-3xl font-bold tracking-tight">Career Management</h2>
         <p className="text-muted-foreground mt-2">
-          Review incoming teacher applications and approve them for course
-          assignment.
+          Review incoming teacher applications, verify resumes, and proceed to
+          hiring.
         </p>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-md text-sm flex items-center gap-2 ${
+            feedback.type === "error"
+              ? "bg-red-50 border border-red-200 text-red-700"
+              : "bg-green-50 border border-green-200 text-green-700"
+          }`}
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{feedback.text}</span>
+        </div>
+      )}
 
       <div className="border rounded-lg shadow-sm bg-white overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-gray-50 border-b text-gray-600 font-medium">
               <tr>
-                <th className="px-6 py-4">Applicant Name</th>
-                <th className="px-6 py-4">Email</th>
+                <th className="px-6 py-4">Applicant</th>
+                <th className="px-6 py-4">Specialty &amp; Resume</th>
                 <th className="px-6 py-4">Status</th>
                 <th className="px-6 py-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y">
-              {!Array.isArray(applications) || applications.length === 0 ? (
+              {applications.length === 0 ? (
                 <tr>
                   <td
                     colSpan={4}
@@ -100,81 +128,131 @@ export default function CareerManagementPage() {
                   </td>
                 </tr>
               ) : (
-                applications.map((app) => (
-                  <tr
-                    key={app.id}
-                    className="hover:bg-gray-50 transition-colors"
-                  >
-                    <td className="px-6 py-4 font-medium">{app.name}</td>
-                    <td className="px-6 py-4">{app.email}</td>
-                    <td className="px-6 py-4">
-                      <span
-                        className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                          app.status === "PENDING"
-                            ? "bg-yellow-100 text-yellow-800"
-                            : app.status === "REVIEWED"
-                              ? "bg-blue-100 text-blue-800"
-                              : app.status === "HIRED"
-                                ? "bg-green-100 text-green-800"
-                                : "bg-red-100 text-red-800"
-                        }`}
-                      >
-                        {app.status}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-right space-x-2">
-                      {/* State 1: New Applicant -> Admin can Review or Reject */}
-                      {app.status === "PENDING" && (
-                        <div className="flex items-center justify-end space-x-2 whitespace-nowrap">
-                          <button
-                            onClick={() =>
-                              handleUpdateStatus(app.id, "REVIEWED")
-                            }
-                            className="inline-flex items-center px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 transition"
-                          >
-                            <Check className="w-4 h-4 mr-1" /> Review
-                          </button>
-                          <button
-                            onClick={() =>
-                              handleUpdateStatus(app.id, "REJECTED")
-                            }
-                            className="inline-flex items-center px-3 py-1 border border-red-200 text-red-600 hover:bg-red-50 rounded transition"
-                          >
-                            <X className="w-4 h-4 mr-1" /> Reject
-                          </button>
+                applications.map((app) => {
+                  const isBusy = updatingId === app.id;
+                  const safeResume =
+                    app.resumeLink &&
+                    /^https?:\/\//i.test(app.resumeLink.trim())
+                      ? app.resumeLink.trim()
+                      : null;
+
+                  return (
+                    <tr
+                      key={app.id}
+                      className="hover:bg-gray-50 transition-colors"
+                    >
+                      <td className="px-6 py-4">
+                        <div className="font-medium text-slate-900">
+                          {app.name}
                         </div>
-                      )}
+                        <div className="text-xs text-slate-500">
+                          {app.email}
+                          {app.phone ? ` • ${app.phone}` : ""}
+                        </div>
+                        {app.experience && (
+                          <p className="text-xs text-slate-500 mt-1 max-w-md line-clamp-2">
+                            {app.experience}
+                          </p>
+                        )}
+                      </td>
 
-                      {/* State 2: Reviewed Applicant -> Tell the Admin the next step! */}
-                      {app.status === "REVIEWED" && (
-                        <span className="text-sm text-blue-600 font-medium">
-                          Ready to Assign in Courses 🚀
-                        </span>
-                      )}
+                      <td className="px-6 py-4">
+                        <div className="text-xs font-semibold uppercase text-slate-700">
+                          {app.specialty || "General"}
+                        </div>
+                        {safeResume && (
+                          <a
+                            href={safeResume}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center text-xs text-primary hover:underline mt-1"
+                          >
+                            View Resume{" "}
+                            <ExternalLink className="h-3 w-3 ml-1" />
+                          </a>
+                        )}
+                      </td>
 
-                      {/* State 3: Hired Applicant -> Confirm they are active */}
-                      {app.status === "HIRED" && (
-                        <span className="text-sm text-green-600 font-medium">
-                          Active Teacher
+                      <td className="px-6 py-4">
+                        <span
+                          className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                            app.status === "PENDING"
+                              ? "bg-yellow-100 text-yellow-800"
+                              : app.status === "REVIEWED"
+                                ? "bg-blue-100 text-blue-800"
+                                : app.status === "HIRED"
+                                  ? "bg-green-100 text-green-800"
+                                  : "bg-red-100 text-red-800"
+                          }`}
+                        >
+                          {app.status}
                         </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+
+                      <td className="px-6 py-4 text-right">
+                        {app.status === "HIRED" ? (
+                          <span className="text-sm text-green-600 font-medium">
+                            Active Teacher
+                          </span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                            {app.status !== "REVIEWED" && (
+                              <Button
+                                size="sm"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleUpdateStatus(app.id, "REVIEWED")
+                                }
+                                className="bg-blue-600 hover:bg-blue-700 text-white"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 mr-1" />{" "}
+                                    Review
+                                  </>
+                                )}
+                              </Button>
+                            )}
+
+                            {app.status === "REVIEWED" && (
+                              <Button
+                                size="sm"
+                                asChild
+                                className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                              >
+                                <Link
+                                  href={`/admin/dashboard/hire-teacher?applicationId=${app.id}`}
+                                >
+                                  <UserPlus className="w-3.5 h-3.5 mr-1" /> Hire
+                                </Link>
+                              </Button>
+                            )}
+
+                            {app.status !== "REJECTED" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleUpdateStatus(app.id, "REJECTED")
+                                }
+                                className="border-red-200 text-red-600 hover:bg-red-50"
+                              >
+                                <X className="w-3.5 h-3.5 mr-1" /> Reject
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
-        {/* <div className="p-4 text-sm text-gray-500">
-          <details className="mt-4">
-            <summary className="cursor-pointer">
-              See Raw Data (for debugging)
-            </summary>
-            <pre className="mt-2 max-h-64 overflow-auto bg-gray-100 p-2 rounded">
-              {JSON.stringify(applications, null, 2)}
-            </pre>
-          </details>
-        </div> */}
       </div>
     </div>
   );

@@ -13,8 +13,10 @@ type SessionWithRole = OriginalSessionReturn & {
   } | null;
 };
 export const authClient = createAuthClient({
-  // Points to backend API origin (or same-origin proxy when NEXT_PUBLIC_API_BASE_URL is unset)
-  baseURL: process.env.NEXT_PUBLIC_API_BASE_URL || undefined,
+  // Route auth through same-origin Next.js rewrite (/api/auth/*) so session cookies
+  // are issued as first-party cookies visible to both the browser and src/proxy.ts
+  baseURL: typeof window !== "undefined" ? window.location.origin : undefined,
+  basePath: "/api/auth",
 });
 
 // Destructure the incredibly useful hooks so you can use them easily in your pages

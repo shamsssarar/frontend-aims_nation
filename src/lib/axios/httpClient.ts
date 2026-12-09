@@ -1,6 +1,17 @@
 // src/lib/axios/httpClient.ts
 
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
+// In the browser, use same-origin relative URLs ("") so requests go through
+// Next.js rewrites (/api/* -> backend) and carry the first-party session cookie.
+const API_BASE_URL =
+  typeof window !== "undefined"
+    ? ""
+    : (
+        process.env.BACKEND_URL ||
+        process.env.NEXT_PUBLIC_API_BASE_URL ||
+        (process.env.NODE_ENV === "production"
+          ? "https://aims-nation-backend.vercel.app"
+          : "http://localhost:5000")
+      ).replace(/\/$/, "");
 
 export interface ApiErrorSource {
   path: string;

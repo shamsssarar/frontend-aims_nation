@@ -25,9 +25,9 @@ const DEMO_LOGIN_ENABLED =
 const DEMO_ACCOUNTS = {
   ADMIN: {
     email:
-      process.env.NEXT_PUBLIC_DEMO_ADMIN_EMAIL || "aimsnation@gmail.com",
+      process.env.NEXT_PUBLIC_DEMO_ADMIN_EMAIL || "aimsnation.bd@gmail.com",
     password:
-      process.env.NEXT_PUBLIC_DEMO_ADMIN_PASSWORD || "YourStrongPassword123!",
+      process.env.NEXT_PUBLIC_DEMO_ADMIN_PASSWORD || "AimsNation@123",
   },
   TEACHER: {
     email:

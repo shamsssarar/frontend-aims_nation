@@ -40,7 +40,9 @@ export async function proxy(request: NextRequest) {
       const baseUrl = (
         process.env.BACKEND_URL ||
         process.env.NEXT_PUBLIC_API_BASE_URL ||
-        "http://localhost:5000"
+        (process.env.NODE_ENV === "production"
+          ? "https://aims-nation-backend.vercel.app"
+          : "http://localhost:5000")
       ).replace(/\/$/, "");
 
       const sessionResponse = await fetch(`${baseUrl}/api/auth/get-session`, {
